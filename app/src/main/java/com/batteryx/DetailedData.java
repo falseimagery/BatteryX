@@ -1,0 +1,710 @@
+package com.batteryx;
+
+import android.os.SystemClock;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.Date;
+import java.util.List;
+
+/**
+ * Aggregated history series and summary telemetry backing Detailed Mode's graphs and collapsible cards.
+ * Cached off-thread by {@link Db#REVISION} and 60-second time buckets so 2-second live UI refreshes incur zero
+ * redundant SQLite queries.
+ */
+final class DetailedData {
+    private static final long HOUR_MS = 3_600_000L;
+    private static final long DAY_MS = 86_400_000L;
+    private static final long TEMP_CACHE_MS = 60_000L;
+    private static final long CURVE_LIVE_CACHE_MS = 30_000L;
+    private static final int MAX_CHART_POINTS = 96;
+    private static final int RECENT_CHARGES_LIMIT = 5;
+
+    static final class DailyBar {
+        String label;
+        double sotHours;
+        double drainPctPerHour = Double.NaN;
+    }
+
+    static final class HealthPoint {
+        long ts;
+        String dateLabel;
+        double healthPct;
+        double capacityMah;
+        int startLevel;
+        int endLevel;
+        double tempC = Double.NaN;
+        boolean outlier;
+    }
+
+    static final class TempBucket {
+        String label;
+        double minC = Double.NaN;
+        double avgC = Double.NaN;
+        double maxC = Double.NaN;
+    }
+
+    // Overview series
+    List<Db.EventPoint> level24H = Collections.emptyList();
+    List<DailyBar> daily14D = Collections.emptyList();
+
+    // Health series
+    List<HealthPoint> healthPoints = Collections.emptyList();
+
+    // Charges series + 30d summary
+    List<Db.Charge> recentCharges = Collections.emptyList();
+    long selectedChargeStart = -1;
+    long liveChargeStart = -1;
+    boolean selectedChargeLive;
+    List<Db.ChargeSample> selectedCurve = Collections.emptyList();
+    int charges30dCount;
+    double charges30dCycles;
+    long charges30dAvg0To100Ms = -1;
+    double charges30dAvgTempC = Double.NaN;
+    double charges30dPeakTempC = Double.NaN;
+    int charges30dFullCount;
+
+    // Thermal series + 7d/30d stats
+    List<Db.TempSample> temp24H = Collections.emptyList();
+    List<TempBucket> temp7D = Collections.emptyList();
+    List<TempBucket> temp30D = Collections.emptyList();
+    long[] zoneMs7d = new long[4]; // <30, 30-35, 35-40, >=40
+    long zoneTotalMs7d;
+    long over40Ms30d;
+    long over43Ms30d;
+    long totalTempMs30d;
+    double avgChargeTempC = Double.NaN;
+    double maxChargeTempC = Double.NaN;
+    double avgOnTempC = Double.NaN;
+    double maxOnTempC = Double.NaN;
+    double avgOffTempC = Double.NaN;
+    double minOffTempC = Double.NaN;
+    long todaySpanMs;
+
+    // Live extras
+    double liveChargeCounterMah = -1;
+    String sensorCalibration = "";
+    long nowWall;
+
+    private static final class BaseCache {
+        final int rev;
+        final long key;
+        final long builtAt;
+        final DetailedData data;
+
+        BaseCache(int rev, long key, long builtAt, DetailedData data) {
+            this.rev = rev;
+            this.key = key;
+            this.builtAt = builtAt;
+            this.data = data;
+        }
+    }
+
+    private static final class CurveCache {
+        final long chargeStart;
+        final long builtAt;
+        final boolean live;
+        final List<Db.ChargeSample> samples;
+
+        CurveCache(long chargeStart, long builtAt, boolean live, List<Db.ChargeSample> samples) {
+            this.chargeStart = chargeStart;
+            this.builtAt = builtAt;
+            this.live = live;
+            this.samples = samples;
+        }
+    }
+
+    private static BaseCache baseCache;
+    private static CurveCache curveCache;
+
+    static synchronized void reset() {
+        baseCache = null;
+        curveCache = null;
+    }
+
+    static DetailedData compute(Engine engine, Snapshot snap, long requestedChargeStart) {
+        long now = System.currentTimeMillis();
+        long todayStart = startOfDay(now);
+        Settings st = engine.settings;
+        int rev = Db.REVISION.get();
+        long perPctKey = Double.isNaN(snap.perPctMah) ? 0L : Math.round(snap.perPctMah * 100.0);
+        long offsetKey = Double.isNaN(snap.healthOffsetCorrection) ? 0L
+                : Math.round(snap.healthOffsetCorrection * 10_000.0);
+        long key = ((long) st.minChargePct() << 48)
+                ^ ((long) st.healthWindowDays() << 38)
+                ^ ((long) st.sotWindowDays() << 28)
+                ^ ((long) snap.designMah << 8)
+                ^ (perPctKey * 31L)
+                ^ (offsetKey * 131L)
+                ^ (todayStart * 17L)
+                ^ (Lang.turkish() ? 1L : 0L);
+
+        DetailedData base = getOrBuildBase(engine.db, st, snap, now, todayStart, rev, key);
+        DetailedData out = base.shallowCopy();
+        out.nowWall = now;
+        out.liveChargeCounterMah = engine.chargeCounterMah();
+        out.sensorCalibration = engine.currentCalibration();
+
+        // Snapshot any active in-progress charge session for live curve & diagnostics
+        boolean activeCharge;
+        long activeStart;
+        Db.Charge liveCharge = null;
+        synchronized (engine) {
+            activeCharge = engine.chargeActive;
+            activeStart = engine.chStartWall;
+            if (activeCharge && activeStart > 0) {
+                long nowElapsed = SystemClock.elapsedRealtime();
+                long durMs = Math.max(0, nowElapsed - engine.chStartElapsed);
+                if (durMs >= 60_000L || engine.chLastLevel > engine.chStartLevel) {
+                    liveCharge = buildLiveCharge(engine, now, nowElapsed);
+                }
+            }
+        }
+        if (liveCharge != null) {
+            boolean alreadyIn = false;
+            for (Db.Charge ch : out.recentCharges) {
+                if (ch.start == liveCharge.start) {
+                    alreadyIn = true;
+                    break;
+                }
+            }
+            if (!alreadyIn) {
+                List<Db.Charge> merged = new ArrayList<>(Math.min(RECENT_CHARGES_LIMIT, out.recentCharges.size() + 1));
+                merged.add(liveCharge);
+                for (int i = 0; i < out.recentCharges.size() && merged.size() < RECENT_CHARGES_LIMIT; i++) {
+                    merged.add(out.recentCharges.get(i));
+                }
+                out.recentCharges = merged;
+                out.liveChargeStart = liveCharge.start;
+            }
+        }
+
+        // Pick active charge session for curve display
+        long targetStart = requestedChargeStart;
+        boolean found = false;
+        if (targetStart > 0) {
+            for (Db.Charge ch : out.recentCharges) {
+                if (ch.start == targetStart) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        List<Db.ChargeSample> preloadedCurve = null;
+        if (!found) {
+            if (out.liveChargeStart > 0) {
+                List<Db.ChargeSample> liveCurve = getOrBuildCurve(engine.db, out.liveChargeStart, now, true);
+                if (liveCurve.size() >= 2 || out.recentCharges.size() == 1) {
+                    targetStart = out.liveChargeStart;
+                    preloadedCurve = liveCurve;
+                } else {
+                    targetStart = out.recentCharges.get(1).start;
+                }
+            } else if (!out.recentCharges.isEmpty()) {
+                targetStart = out.recentCharges.get(0).start;
+            } else {
+                targetStart = -1;
+            }
+        }
+        out.selectedChargeStart = targetStart;
+        boolean isLive = activeCharge && targetStart > 0 && targetStart == activeStart;
+        out.selectedChargeLive = isLive;
+        if (preloadedCurve != null) {
+            out.selectedCurve = preloadedCurve;
+        } else if (targetStart > 0) {
+            out.selectedCurve = getOrBuildCurve(engine.db, targetStart, now, isLive);
+        } else {
+            out.selectedCurve = Collections.emptyList();
+        }
+        return out;
+    }
+
+    private static Db.Charge buildLiveCharge(Engine engine, long nowWall, long nowElapsed) {
+        Db.Charge ch = new Db.Charge();
+        ch.start = engine.chStartWall;
+        ch.end = nowWall;
+        ch.startLevel = engine.chStartLevel;
+        ch.endLevel = engine.chLastLevel;
+        ch.mah = engine.meter.mas / 3600.0;
+        ch.durMs = Math.max(0, nowElapsed - engine.chStartElapsed);
+        ch.fullMs = engine.ch100Elapsed != Long.MIN_VALUE ? engine.ch100Elapsed - engine.chStartElapsed : -1;
+        ch.t80to100Ms = (engine.ch80Elapsed != Long.MIN_VALUE && engine.ch100Elapsed != Long.MIN_VALUE)
+                ? engine.ch100Elapsed - engine.ch80Elapsed : -1;
+        double hours = engine.meter.countedMs / 3_600_000.0;
+        ch.avgMa = hours > 0 ? ch.mah / hours : 0;
+        ch.avgW = engine.meter.countedMs > 0 ? engine.chMws / engine.meter.countedMs : 0;
+        ch.peakMa = engine.chPeakMa;
+        ch.peakW = engine.chPeakMw / 1000.0;
+        ch.plug = engine.plugged;
+        ch.edgeFrom = engine.meter.edgeFrom;
+        ch.edgeTo = engine.meter.edgeTo;
+        ch.edgeMah = engine.meter.edgeMah();
+        ch.activeMs = engine.meter.activeMs;
+        ch.coveredMs = engine.meter.coveredMs;
+        ch.edgeActiveMs = engine.meter.edgeActiveMs();
+        ch.edgeCoveredMs = engine.meter.edgeCoveredMs();
+        ch.terminated = engine.chFullSeen;
+        ch.gap = engine.chGap;
+        ch.capacity = engine.chGap ? -1 : engine.meter.capacity(engine.designMah());
+        ch.fullDetected = ch.endLevel >= 100;
+        ch.tempC = engine.tempReported ? engine.tempDeciC / 10.0 : Double.NaN;
+        return ch;
+    }
+
+    private DetailedData shallowCopy() {
+        DetailedData d = new DetailedData();
+        d.level24H = level24H;
+        d.daily14D = daily14D;
+        d.healthPoints = healthPoints;
+        d.recentCharges = recentCharges;
+        d.charges30dCount = charges30dCount;
+        d.charges30dCycles = charges30dCycles;
+        d.charges30dAvg0To100Ms = charges30dAvg0To100Ms;
+        d.charges30dAvgTempC = charges30dAvgTempC;
+        d.charges30dPeakTempC = charges30dPeakTempC;
+        d.charges30dFullCount = charges30dFullCount;
+        d.temp24H = temp24H;
+        d.temp7D = temp7D;
+        d.temp30D = temp30D;
+        d.zoneMs7d = zoneMs7d;
+        d.zoneTotalMs7d = zoneTotalMs7d;
+        d.over40Ms30d = over40Ms30d;
+        d.over43Ms30d = over43Ms30d;
+        d.totalTempMs30d = totalTempMs30d;
+        d.avgChargeTempC = avgChargeTempC;
+        d.maxChargeTempC = maxChargeTempC;
+        d.avgOnTempC = avgOnTempC;
+        d.maxOnTempC = maxOnTempC;
+        d.avgOffTempC = avgOffTempC;
+        d.minOffTempC = minOffTempC;
+        d.todaySpanMs = todaySpanMs;
+        return d;
+    }
+
+    private static synchronized List<Db.ChargeSample> getOrBuildCurve(Db db, long chargeStart, long now, boolean live) {
+        CurveCache cc = curveCache;
+        if (cc != null && cc.chargeStart == chargeStart
+                && ((!live && !cc.live) || (live && now >= cc.builtAt && now - cc.builtAt < CURVE_LIVE_CACHE_MS))) {
+            return cc.samples;
+        }
+        List<Db.ChargeSample> raw = db.chargeSamples(chargeStart);
+        List<Db.ChargeSample> ds = downsample(raw, MAX_CHART_POINTS);
+        curveCache = new CurveCache(chargeStart, now, live, ds);
+        return ds;
+    }
+
+    private static synchronized DetailedData getOrBuildBase(Db db, Settings st, Snapshot snap, long now,
+                                                            long todayStart, int rev, long key) {
+        BaseCache bc = baseCache;
+        if (bc != null && bc.rev == rev && bc.key == key && now >= bc.builtAt && now - bc.builtAt < TEMP_CACHE_MS) {
+            return bc.data;
+        }
+        DetailedData d = buildBase(db, st, snap, now, todayStart);
+        baseCache = new BaseCache(rev, key, now, d);
+        return d;
+    }
+
+    private static DetailedData buildBase(Db db, Settings st, Snapshot snap, long now, long todayStart) {
+        DetailedData d = new DetailedData();
+        d.todaySpanMs = Math.max(0, now - todayStart);
+
+        // 1. Overview 24H events + state temp averages
+        List<Db.EventPoint> events7d = db.recentEvents(now - 7 * DAY_MS);
+        List<Db.EventPoint> events24 = new ArrayList<>();
+        long since24 = now - DAY_MS;
+        double onSum = 0, offSum = 0, chgSum = 0;
+        int onCnt = 0, offCnt = 0, chgCnt = 0;
+        double onMax = Double.NaN, offMin = Double.NaN, chgMax = Double.NaN;
+        for (Db.EventPoint e : events7d) {
+            if (e.ts >= since24 && e.level >= 0) {
+                events24.add(e);
+            }
+            if (!Double.isNaN(e.tempC)) {
+                if (e.plugged != 0) {
+                    chgSum += e.tempC;
+                    chgCnt++;
+                    chgMax = Double.isNaN(chgMax) ? e.tempC : Math.max(chgMax, e.tempC);
+                } else if (e.screenOn) {
+                    onSum += e.tempC;
+                    onCnt++;
+                    onMax = Double.isNaN(onMax) ? e.tempC : Math.max(onMax, e.tempC);
+                } else {
+                    offSum += e.tempC;
+                    offCnt++;
+                    offMin = Double.isNaN(offMin) ? e.tempC : Math.min(offMin, e.tempC);
+                }
+            }
+        }
+        d.level24H = downsample(events24, MAX_CHART_POINTS);
+        d.avgOnTempC = onCnt > 0 ? onSum / onCnt : Double.NaN;
+        d.maxOnTempC = onMax;
+        d.avgOffTempC = offCnt > 0 ? offSum / offCnt : Double.NaN;
+        d.minOffTempC = offMin;
+        d.avgChargeTempC = chgCnt > 0 ? chgSum / chgCnt : Double.NaN;
+        d.maxChargeTempC = chgMax;
+
+        // 2. Daily SoT bars (14 days, DST-safe local midnights)
+        long[] days14 = recentDayStarts(todayStart, 14);
+        List<Db.Segment> segs14 = db.segmentsSince(days14[0]);
+        d.daily14D = buildDailyBars(segs14, days14, snap.perPctMah);
+
+        // 3. Health scatter points + recent charges + 30d charge summary (single DB query)
+        List<Db.Charge> allCharges = db.chargesSinceFull(0);
+        int recentCount = Math.min(RECENT_CHARGES_LIMIT, allCharges.size());
+        List<Db.Charge> recent = new ArrayList<>(recentCount);
+        for (int i = allCharges.size() - 1; i >= allCharges.size() - recentCount; i--) {
+            recent.add(allCharges.get(i));
+        }
+        d.recentCharges = recent;
+
+        int minPct = st.minChargePct();
+        double scale = Double.isNaN(snap.healthOffsetCorrection) ? 1.0 : 1.0 + snap.healthOffsetCorrection;
+        SimpleDateFormat dayFmt = new SimpleDateFormat("MMM d", Lang.locale());
+        Date tmpDate = new Date();
+
+        List<HealthPoint> hpts = new ArrayList<>();
+        long since30 = now - 30 * DAY_MS;
+        long est0To100Sum = 0;
+        int est0To100Cnt = 0;
+        double cTempSum = 0;
+        int cTempCnt = 0;
+        for (Db.Charge ch : allCharges) {
+            if (ch.end >= since30) {
+                d.charges30dCount++;
+                d.charges30dCycles += Math.max(0, ch.endLevel - ch.startLevel) / 100.0;
+                long est0 = estimate0To100Ms(ch.startLevel, ch.fullMs, ch.t80to100Ms, ch.gap);
+                if (est0 > 0) {
+                    est0To100Sum += est0;
+                    est0To100Cnt++;
+                }
+                if (!Double.isNaN(ch.tempC)) {
+                    cTempSum += ch.tempC;
+                    cTempCnt++;
+                    d.charges30dPeakTempC = Double.isNaN(d.charges30dPeakTempC)
+                            ? ch.tempC : Math.max(d.charges30dPeakTempC, ch.tempC);
+                }
+                if (ch.fullDetected || ch.endLevel >= 100) {
+                    d.charges30dFullCount++;
+                }
+            }
+            if (Stats.countsForHealth(ch, minPct) && snap.designMah > 0) {
+                HealthPoint hp = new HealthPoint();
+                hp.ts = ch.end;
+                tmpDate.setTime(ch.end);
+                hp.dateLabel = dayFmt.format(tmpDate);
+                hp.capacityMah = ch.capacity * scale;
+                hp.healthPct = hp.capacityMah / snap.designMah * 100.0;
+                hp.startLevel = ch.startLevel;
+                hp.endLevel = ch.endLevel;
+                hp.tempC = ch.tempC;
+                hpts.add(hp);
+            }
+        }
+        d.charges30dAvg0To100Ms = est0To100Cnt > 0 ? Math.round((double) est0To100Sum / est0To100Cnt) : -1;
+        d.charges30dAvgTempC = cTempCnt > 0 ? cTempSum / cTempCnt : Double.NaN;
+        if (Double.isNaN(d.avgChargeTempC) && !Double.isNaN(d.charges30dAvgTempC)) {
+            d.avgChargeTempC = d.charges30dAvgTempC;
+        }
+        if (Double.isNaN(d.maxChargeTempC) && !Double.isNaN(d.charges30dPeakTempC)) {
+            d.maxChargeTempC = d.charges30dPeakTempC;
+        }
+        markHealthOutliers(hpts);
+        d.healthPoints = hpts;
+
+        // 4. Thermal 24H, 7D, 30D & zones
+        List<Db.TempSample> temps30 = db.tempSamples(now - 30 * DAY_MS);
+        List<Db.TempSample> temps24 = new ArrayList<>();
+        for (Db.TempSample ts : temps30) {
+            if (ts.ts >= since24) {
+                temps24.add(ts);
+            }
+        }
+        d.temp24H = downsample(temps24, MAX_CHART_POINTS);
+        computeThermalAnalytics(d, temps30, todayStart, now);
+        return d;
+    }
+
+    private static List<DailyBar> buildDailyBars(List<Db.Segment> segs, long[] dayStarts, double perPctMah) {
+        int days = dayStarts.length;
+        long[] onMs = new long[days];
+        double[] onMah = new double[days];
+        double[] onPct = new double[days];
+        long[] measuredMs = new long[days];
+        for (Db.Segment s : segs) {
+            if (!s.screenOn || s.durMs <= 0) {
+                continue;
+            }
+            int idx = findDayBucket(dayStarts, s.end);
+            if (idx < 0 || idx >= days) {
+                continue;
+            }
+            onMs[idx] += s.durMs;
+            measuredMs[idx] += s.ms;
+            onMah[idx] += s.mas / 3600.0;
+            onPct[idx] += Math.max(0, -s.pct);
+        }
+        SimpleDateFormat wkFmt = new SimpleDateFormat("EEE", Lang.locale());
+        SimpleDateFormat mdFmt = new SimpleDateFormat("M/d", Lang.locale());
+        Date tmpDate = new Date();
+        List<DailyBar> out = new ArrayList<>(days);
+        for (int i = 0; i < days; i++) {
+            DailyBar b = new DailyBar();
+            tmpDate.setTime(dayStarts[i] + 12 * HOUR_MS);
+            if (i == days - 1) {
+                b.label = Lang.turkish() ? "Bugün" : "Today";
+            } else if (i >= days - 7) {
+                b.label = wkFmt.format(tmpDate);
+            } else {
+                b.label = mdFmt.format(tmpDate);
+            }
+            b.sotHours = onMs[i] / (double) HOUR_MS;
+            if (measuredMs[i] >= 5 * 60_000L && onMah[i] > 0 && perPctMah > 0) {
+                double ma = onMah[i] / (measuredMs[i] / (double) HOUR_MS);
+                b.drainPctPerHour = ma / perPctMah;
+            } else if (onMs[i] >= 15 * 60_000L && onPct[i] >= 1.0) {
+                b.drainPctPerHour = onPct[i] / (onMs[i] / (double) HOUR_MS);
+            }
+            out.add(b);
+        }
+        return out;
+    }
+
+    private static void computeThermalAnalytics(DetailedData d, List<Db.TempSample> samples, long todayStart, long now) {
+        long since7 = now - 7 * DAY_MS;
+        long[] z7 = new long[4];
+        long zTot7 = 0;
+        long o40 = 0;
+        long o43 = 0;
+        long tot30 = 0;
+
+        // Daily min/avg/max for 7D and weekly buckets (4 weeks) for 30D
+        long[] days7 = recentDayStarts(todayStart, 7);
+        double[] dMin = new double[7], dMax = new double[7], dSum = new double[7];
+        long[] dDur = new long[7];
+        Arrays.fill(dMin, Double.NaN);
+        Arrays.fill(dMax, Double.NaN);
+
+        long start28 = dayStartOffset(todayStart, -27);
+        double[] wMin = new double[4], wMax = new double[4], wSum = new double[4];
+        long[] wDur = new long[4];
+        Arrays.fill(wMin, Double.NaN);
+        Arrays.fill(wMax, Double.NaN);
+
+        int n = samples.size();
+        for (int i = 0; i < n; i++) {
+            Db.TempSample cur = samples.get(i);
+            long nextTs = (i + 1 < n) ? samples.get(i + 1).ts : now;
+            long dt = Math.max(0, Math.min(nextTs - cur.ts, Db.TEMP_GAP_MS));
+            if (dt == 0 && i == n - 1) {
+                dt = 60_000L;
+            }
+            double c = cur.tempC;
+            if (dt > 0) {
+                tot30 += dt;
+                if (c >= 40.0) {
+                    o40 += dt;
+                }
+                if (c >= 43.0) {
+                    o43 += dt;
+                }
+                if (cur.ts >= since7) {
+                    int zi = thermalZoneIndex(c);
+                    z7[zi] += dt;
+                    zTot7 += dt;
+                }
+            }
+            if (cur.ts >= days7[0]) {
+                int di = findDayBucket(days7, cur.ts);
+                if (di >= 0 && di < 7) {
+                    dMin[di] = Double.isNaN(dMin[di]) ? c : Math.min(dMin[di], c);
+                    dMax[di] = Double.isNaN(dMax[di]) ? c : Math.max(dMax[di], c);
+                    long w = Math.max(1L, dt);
+                    dSum[di] += c * w;
+                    dDur[di] += w;
+                }
+            }
+            if (cur.ts >= start28) {
+                int wi = (int) ((cur.ts - start28) / (7 * DAY_MS));
+                if (wi >= 0 && wi < 4) {
+                    wMin[wi] = Double.isNaN(wMin[wi]) ? c : Math.min(wMin[wi], c);
+                    wMax[wi] = Double.isNaN(wMax[wi]) ? c : Math.max(wMax[wi], c);
+                    long w = Math.max(1L, dt);
+                    wSum[wi] += c * w;
+                    wDur[wi] += w;
+                }
+            }
+        }
+        d.zoneMs7d = z7;
+        d.zoneTotalMs7d = zTot7;
+        d.over40Ms30d = o40;
+        d.over43Ms30d = o43;
+        d.totalTempMs30d = tot30;
+
+        SimpleDateFormat wkFmt = new SimpleDateFormat("EEE", Lang.locale());
+        Date tmpDate = new Date();
+        List<TempBucket> b7 = new ArrayList<>(7);
+        for (int i = 0; i < 7; i++) {
+            TempBucket tb = new TempBucket();
+            tmpDate.setTime(days7[i] + 12 * HOUR_MS);
+            tb.label = i == 6 ? (Lang.turkish() ? "Bugün" : "Today") : wkFmt.format(tmpDate);
+            tb.minC = dMin[i];
+            tb.maxC = dMax[i];
+            tb.avgC = dDur[i] > 0 ? dSum[i] / dDur[i] : Double.NaN;
+            b7.add(tb);
+        }
+        d.temp7D = b7;
+
+        List<TempBucket> b30 = new ArrayList<>(4);
+        String wPre = Lang.turkish() ? "H" : "W";
+        for (int i = 0; i < 4; i++) {
+            TempBucket tb = new TempBucket();
+            tb.label = wPre + (i + 1);
+            tb.minC = wMin[i];
+            tb.maxC = wMax[i];
+            tb.avgC = wDur[i] > 0 ? wSum[i] / wDur[i] : Double.NaN;
+            b30.add(tb);
+        }
+        d.temp30D = b30;
+    }
+
+    /**
+     * Estimates equivalent 0% → 100% full-charge duration for a session that reached 100%, or -1 if unsuitable.
+     * Extrapolates only the linear CC phase down to 0% and preserves the actual measured 80% → 100% CV taper
+     * when starting at ≤50%; falls back to direct scaling for near-0% (≤5%) charges without an 80% timestamp.
+     * Rejects gapped sessions and >4h sessions (e.g. overnight Adaptive Charging pauses).
+     */
+    static long estimate0To100Ms(int startLevel, long fullMs, long t80to100Ms, boolean gap) {
+        if (gap || startLevel < 0 || fullMs <= 0 || fullMs > 4 * HOUR_MS) {
+            return -1;
+        }
+        long est;
+        if (startLevel <= 50 && t80to100Ms > 0 && fullMs > t80to100Ms) {
+            long ccMs = fullMs - t80to100Ms;
+            est = Math.round(ccMs * 80.0 / (80 - startLevel) + t80to100Ms);
+        } else if (startLevel <= 5) {
+            est = Math.round(fullMs * 100.0 / (100 - startLevel));
+        } else {
+            return -1;
+        }
+        return (est >= 15 * 60_000L && est <= 6 * HOUR_MS) ? est : -1;
+    }
+
+    /** 0: Cool (<30°C), 1: Nominal (30–35°C), 2: Warm (35–40°C), 3: Hot (>=40°C). */
+    static int thermalZoneIndex(double c) {
+        if (c < 30.0) {
+            return 0;
+        }
+        if (c < 35.0) {
+            return 1;
+        }
+        if (c < 40.0) {
+            return 2;
+        }
+        return 3;
+    }
+
+    /** Marks MAD outliers using the exact same robust rule as {@link Calc#health}. */
+    static void markHealthOutliers(List<HealthPoint> pts) {
+        int n = pts.size();
+        if (n < 4) {
+            for (int i = 0; i < n; i++) {
+                pts.get(i).outlier = false;
+            }
+            return;
+        }
+        double[] caps = new double[n];
+        for (int i = 0; i < n; i++) {
+            caps[i] = pts.get(i).capacityMah;
+        }
+        double med = median(caps);
+        double[] dev = new double[n];
+        for (int i = 0; i < n; i++) {
+            dev[i] = Math.abs(caps[i] - med);
+        }
+        double robustSd = 1.4826 * median(dev);
+        double scale = robustSd > 0 ? Math.max(robustSd, 0.005 * Math.abs(med)) : Calc.PRIOR_SCATTER * Math.abs(med);
+        if (scale > 0) {
+            for (int i = 0; i < n; i++) {
+                pts.get(i).outlier = dev[i] > Calc.OUTLIER_SIGMA * scale;
+            }
+        } else {
+            for (int i = 0; i < n; i++) {
+                pts.get(i).outlier = false;
+            }
+        }
+    }
+
+    /** Keeps first, last, and evenly spaced interior points so curves render crisply without bogging down Canvas. */
+    static <T> List<T> downsample(List<T> src, int maxPoints) {
+        int n = src.size();
+        if (n <= maxPoints || maxPoints < 2) {
+            return src;
+        }
+        List<T> out = new ArrayList<>(maxPoints);
+        double step = (double) (n - 1) / (maxPoints - 1);
+        for (int i = 0; i < maxPoints; i++) {
+            int idx = (int) Math.round(i * step);
+            if (idx >= n) {
+                idx = n - 1;
+            }
+            out.add(src.get(idx));
+        }
+        return out;
+    }
+
+    private static double median(double[] values) {
+        double[] copy = Arrays.copyOf(values, values.length);
+        Arrays.sort(copy);
+        int mid = copy.length / 2;
+        return copy.length % 2 == 0 ? (copy[mid - 1] + copy[mid]) / 2.0 : copy[mid];
+    }
+
+    private static long startOfDay(long wall) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(wall);
+        cal.set(Calendar.HOUR_OF_DAY, 0);
+        cal.set(Calendar.MINUTE, 0);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        return cal.getTimeInMillis();
+    }
+
+    private static long dayStartOffset(long todayStart, int deltaDays) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(todayStart);
+        cal.add(Calendar.DAY_OF_YEAR, deltaDays);
+        return cal.getTimeInMillis();
+    }
+
+    private static long[] recentDayStarts(long todayStart, int count) {
+        long[] out = new long[count];
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(todayStart);
+        cal.add(Calendar.DAY_OF_YEAR, -(count - 1));
+        for (int i = 0; i < count; i++) {
+            out[i] = cal.getTimeInMillis();
+            cal.add(Calendar.DAY_OF_YEAR, 1);
+        }
+        return out;
+    }
+
+    private static int findDayBucket(long[] dayStarts, long ts) {
+        if (dayStarts.length == 0 || ts < dayStarts[0]) {
+            return -1;
+        }
+        int lo = 0;
+        int hi = dayStarts.length - 1;
+        while (lo < hi) {
+            int mid = (lo + hi + 1) >>> 1;
+            if (dayStarts[mid] <= ts) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return lo;
+    }
+}

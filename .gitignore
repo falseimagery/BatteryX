@@ -1,0 +1,9 @@
+# Signing secrets: never commit
+signing/*.jks
+signing/keystore-password.txt
+
+# Build toolchain and outputs
+tools/
+*.apk
+*.apk.idsig
+*.zip

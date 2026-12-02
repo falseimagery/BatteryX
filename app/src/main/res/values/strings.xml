@@ -1,0 +1,233 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">BatteryX</string>
+
+    <!-- Common -->
+    <string name="settings">Settings</string>
+    <string name="back">Back</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="ok">OK</string>
+    <string name="unknown">Unknown</string>
+    <string name="custom">(custom)</string>
+    <string name="learning">Learning</string>
+    <string name="measuring">Measuring…</string>
+    <plurals name="days_short">
+        <item quantity="one">%d day</item>
+        <item quantity="other">%d days</item>
+    </plurals>
+
+    <!-- Main page -->
+    <string name="sot_left">Screen-on time left</string>
+    <string name="status_charging">Charging</string>
+    <string name="status_paused">Plugged in · paused</string>
+    <string name="status_full">Full</string>
+    <string name="status_plugged">Plugged in</string>
+    <string name="to_full">~%1$s to full</string>
+    <string name="sot_confidence">%1$s sure (±%2$s)</string>
+    <string name="sec_drain">Drain</string>
+    <string name="full_charge_sot">Full charge screen-on</string>
+    <string name="screen_on_drain">Screen-on drain</string>
+    <string name="standby_drain">Screen-off drain</string>
+    <string name="sec_battery">Battery</string>
+    <string name="battery_health">Battery health</string>
+    <string name="confidence">Confidence (±%1$s)</string>
+    <string name="cycle_count">Cycle count</string>
+    <string name="health80_in">%1$s health in</string>
+    <string name="reached">Reached</string>
+    <string name="sec_temperature">Temperature</string>
+    <string name="temp_min">Min</string>
+    <string name="temp_max">Max</string>
+    <string name="temp_avg">Avg</string>
+    <string name="temp_now">Now</string>
+
+    <!-- Detail dialogs -->
+    <string name="detail_sot_conf_title">Screen-on confidence</string>
+    <string name="detail_sot_conf_body">Replayed %1$d past predictions (%2$d independent checks). %3$s landed within ±%4$s of actual screen-on duration (smoothed to %5$s).</string>
+    <string name="detail_full_sot_body">Pure continuous screen-on time from 100%% to 0%% at your %1$s screen-on rate, excluding standby drain.</string>
+    <string name="detail_on_drain_body">Method: %1$s over %2$s (%3$s screen-on).\nConversion: %4$s per 1%% (%5$s).</string>
+    <string name="detail_off_drain_body">Measured from %1$s over %2$s screen-off.\nDeep sleep share: %3$s.</string>
+    <string name="detail_health_body">%1$s vs. %2$s design capacity.\nPooled from %3$d valid charges (≥%4$s gain) in the last %5$s; %6$d outliers rejected.</string>
+    <string name="detail_health_learning">Waiting for a clean charge of at least %1$s with ≥98%% measurement coverage.</string>
+    <string name="detail_health_dual_cell">\n\nDual-cell (2S) pack detected (%1$s V). If health reads near half, set your cell capacity in Settings.</string>
+    <string name="detail_health_conf_body">Random error: ±%1$s pts (%2$d charges).\nSystematic error: ±%3$s pts (1%% sensor gain + discharge cross-check).\nCharge vs. discharge difference: %4$s.</string>
+    <string name="detail_health_conf_waiting">Confidence appears once both a valid charge and enough measured discharge (≥10%%) exist to cross-check the sensor.</string>
+    <string name="detail_cycles_hw">Reported by Android battery service (%1$d full cycles).\nBatteryX tracked %2$s cycles since install (%3$s/day).</string>
+    <string name="detail_cycles_app">BatteryX has tracked %1$s full charge cycles since install (%2$s/day).</string>
+    <string name="detail_to80_trend">Projected from your measured health trend (%1$d charges over %2$s, %3$s pts/yr).</string>
+    <string name="detail_to80_rated">Projected at rated pace (%1$d cycles to 80%% + 2.5%%/yr calendar ageing) at %2$s cycles/day. Switches to measured wear automatically once clear.</string>
+    <string name="detail_to80_waiting">Needs measured battery health and at least 1 day of usage history.</string>
+    <string name="detail_temp_body">Time-weighted average since midnight (00:00).\nLogged every minute and on ≥1°C changes.</string>
+    <string name="src_discharge">measured discharge</string>
+    <string name="src_health">measured health</string>
+    <string name="src_gauge">fuel gauge</string>
+    <string name="src_design">design capacity</string>
+    <string name="src_default">default estimate</string>
+
+    <!-- Settings -->
+    <string name="general">General</string>
+    <string name="detailed_mode">Detailed mode</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
+    <string name="language">Language</string>
+    <string name="temp_unit">Temperature unit</string>
+    <string name="screen_on_time">Screen-on time</string>
+    <string name="calculate_from">Calculate from</string>
+    <string name="method_current">Measured current</string>
+    <string name="method_pct" formatted="false">Battery % drop</string>
+    <string name="data_window">Data window</string>
+    <string name="health_window">Health window</string>
+    <string name="minimum_charge">Minimum charge</string>
+    <string name="rated_cycles" formatted="false">Rated cycles to 80%</string>
+    <string name="design_capacity">Design capacity</string>
+    <string name="detected_hint">Detected: %1$s</string>
+    <string name="design_dialog_title">Design capacity (mAh)</string>
+    <string name="design_invalid">Enter 500–30,000 mAh, or leave empty for auto</string>
+    <string name="device">Device</string>
+    <string name="current_sensor">Current sensor</string>
+    <string name="recalibrate_title">Recalibrate the current sensor?</string>
+    <string name="recalibrate">Recalibrate</string>
+    <string name="battery_optimisation">Battery optimisation</string>
+    <string name="unrestricted">Unrestricted</string>
+    <string name="restricted">Restricted</string>
+    <string name="not_available_device">Not available on this device</string>
+    <string name="data">Data</string>
+    <string name="export_logs">Export all logs</string>
+    <string name="exporting">Exporting…</string>
+    <string name="exported">Export saved</string>
+    <string name="export_failed">Export failed</string>
+    <string name="erase_all">Erase all data</string>
+    <string name="erase_title">Erase all data?</string>
+    <string name="erase_message">Every log, charge and setting is deleted. This can\'t be undone.</string>
+    <string name="erase">Erase</string>
+    <string name="erased">All data erased</string>
+
+    <!-- Current sensor -->
+    <string name="sensor_not_reported">Not reported</string>
+    <string name="sensor_reads_zero">Always reads zero</string>
+    <string name="sensor_detecting">detecting</string>
+    <string name="sensor_inverted">inverted</string>
+    <string name="sensor_normal">normal</string>
+
+    <!-- Notification -->
+    <string name="ch_service">Background measurement</string>
+    <string name="n_measuring">BatteryX is measuring</string>
+
+    <!-- Detailed mode -->
+    <string name="dm_sot_short">SoT left</string>
+    <string name="dm_sure_short">%1$s sure</string>
+    <string name="dm_tab_overview">Overview</string>
+    <string name="dm_tab_health">Health</string>
+    <string name="dm_tab_charges">Charges</string>
+    <string name="dm_tab_thermal">Thermal</string>
+    <string name="dm_chart_overview">Discharge &amp; SoT History</string>
+    <string name="dm_chart_health">Health Capacity Trend</string>
+    <string name="dm_chart_charges">Charge Curve</string>
+    <string name="dm_chart_thermal">Thermal Timeline</string>
+    <string name="dm_collecting">Collecting history…</string>
+    <string name="dm_no_charges">Waiting for first recorded charge…</string>
+    <string name="dm_no_curve">No charge curve samples</string>
+    <string name="dm_scrub_hint">Drag to inspect</string>
+    <string name="dm_kpi_full_sot">Full SoT</string>
+    <string name="dm_kpi_on_rate">On Rate</string>
+    <string name="dm_kpi_standby">Standby</string>
+    <string name="dm_kpi_sleep">Sleep</string>
+    <string name="dm_kpi_health">Health</string>
+    <string name="dm_kpi_est_cap">Est. Cap</string>
+    <string name="dm_kpi_conf" formatted="false">Conf ±2%</string>
+    <string name="dm_kpi_to80" formatted="false">To 80%</string>
+    <string name="dm_kpi_gain">Gain</string>
+    <string name="dm_kpi_peak_w">Peak W</string>
+    <string name="dm_kpi_to100" formatted="false">To 100%</string>
+    <string name="dm_kpi_avg_0_100">Avg 0→100</string>
+    <string name="dm_to_100_readout">%1$s to 100%%</string>
+    <string name="dm_acc_drain">Drain Breakdown</string>
+    <string name="dm_acc_backtest">SoT Backtest &amp; Confidence</string>
+    <string name="dm_acc_telemetry">Live Cell &amp; Sensor Telemetry</string>
+    <string name="dm_acc_uncertainty">Statistical Uncertainty Budget</string>
+    <string name="dm_acc_crosscheck">Capacity Cross-Check Sources</string>
+    <string name="dm_acc_ageing">Cycle Count &amp; Ageing Model</string>
+    <string name="dm_acc_session">Selected Charge Session</string>
+    <string name="dm_acc_recent_charges">Recent Charge Log (Tap to Plot)</string>
+    <string name="dm_acc_chg_summary">30-Day Charging Summary</string>
+    <string name="dm_acc_thermal_zones">Thermal Zone Distribution (7d)</string>
+    <string name="dm_acc_thermal_states">Temperature by State</string>
+    <string name="dm_acc_thermal_stress">Thermal Stress &amp; Cadence</string>
+    <string name="dm_row_active_win">Window duration</string>
+    <string name="dm_row_energy_win">Window energy</string>
+    <string name="dm_row_per_pct" formatted="false">mAh per 1% scale</string>
+    <string name="dm_row_replayed">Replayed predictions</string>
+    <string name="dm_row_hit_rate" formatted="false">Within ±20% hit rate</string>
+    <string name="dm_row_conv_sd">Conversion SD</string>
+    <string name="dm_row_method">Calculation method</string>
+    <string name="dm_row_live_pwr">Live current / power</string>
+    <string name="dm_row_voltage">Pack voltage</string>
+    <string name="dm_row_gauge">Fuel gauge counter</string>
+    <string name="dm_row_samples">Valid charges / outliers</string>
+    <string name="dm_row_scatter">Between-charge scatter</string>
+    <string name="dm_row_rand_se">Random SE</string>
+    <string name="dm_row_sys_se">Systematic SE</string>
+    <string name="dm_row_cross_diff">Charge vs discharge diff</string>
+    <string name="dm_row_chg_cap">Charge-measured cap</string>
+    <string name="dm_row_dis_cap">Discharge-measured cap</string>
+    <string name="dm_row_gauge_cap">Fuel gauge full cap</string>
+    <string name="dm_row_offset_corr">Midpoint offset corr.</string>
+    <string name="dm_row_hw_cycles">Hardware cycle count</string>
+    <string name="dm_row_app_cycles">BatteryX tracked</string>
+    <string name="dm_row_slope">Wear slope</string>
+    <string name="dm_row_temp_coeff">Temp coefficient</string>
+    <string name="dm_row_proj_src" formatted="false">80% projection basis</string>
+    <string name="dm_row_span_plug">Charge span &amp; plug</string>
+    <string name="dm_row_time_to_100" formatted="false">Time to 100%</string>
+    <string name="dm_plugged_dur">plugged %1$s</string>
+    <string name="dm_row_energy_cap">Energy / Est. cap</string>
+    <string name="dm_row_cur_peak">Current (avg / peak)</string>
+    <string name="dm_row_pwr_peak">Power (avg / peak)</string>
+    <string name="dm_row_edge_cov">Edges &amp; coverage</string>
+    <string name="dm_row_chg_30d">Sessions logged (30d)</string>
+    <string name="dm_row_avg_0_100" formatted="false">Avg time 0% → 100%</string>
+    <string name="dm_row_avg_chg_temp">Mean charging temp</string>
+    <string name="dm_row_full_term" formatted="false">Reached 100% full</string>
+    <string name="dm_row_zone_cool">Cool (&lt;%1$s)</string>
+    <string name="dm_row_zone_nom">Nominal (%1$s–%2$s)</string>
+    <string name="dm_row_zone_warm">Warm (%1$s–%2$s)</string>
+    <string name="dm_row_zone_hot">Hot (≥%1$s)</string>
+    <string name="dm_row_state_chg">While charging</string>
+    <string name="dm_row_state_on">Screen-on discharge</string>
+    <string name="dm_row_state_off">Screen-off standby</string>
+    <string name="dm_row_over_temp">Time ≥%1$s (30d)</string>
+    <string name="dm_row_cadence">Logging cadence</string>
+    <string name="dm_row_today_span">Today weighted span</string>
+    <string name="dm_trusted">Trusted</string>
+    <string name="dm_untrusted">Untrusted</string>
+    <string name="dm_single_cell">1S cell</string>
+    <string name="dm_dual_cell">2S dual-cell</string>
+    <string name="dm_trend_basis">Measured trend</string>
+    <string name="dm_rated_basis">Rated pace</string>
+    <string name="dm_cadence_val">1 min + ≥1°C step</string>
+    <string name="dm_optimal">optimal</string>
+    <string name="dm_valid">Valid</string>
+    <string name="dm_outlier">Outlier</string>
+    <string name="dm_indep">%1$d indep.</string>
+    <string name="dm_out">%1$d out</string>
+    <string name="dm_runs">%1$d runs</string>
+    <string name="dm_cyc">%1$s cyc</string>
+    <string name="dm_pts">±%1$s pts</string>
+    <string name="dm_pts_yr">%1$s pts/yr</string>
+    <string name="dm_pts_per_c">%1$s pts/°C</string>
+    <string name="dm_per_day">%1$s/d</string>
+    <string name="dm_level_pct" formatted="false">Level %</string>
+    <string name="dm_legend_sot">SoT</string>
+    <string name="dm_screen_on">Screen on</string>
+    <string name="dm_plug_ac">AC / PD</string>
+    <string name="dm_plug_wireless">Wireless</string>
+    <string name="dm_plug_dock">Dock</string>
+    <string name="dm_plug_other">Plugged</string>
+    <string name="dm_live">Live</string>
+    <string name="dm_pill_24h">24H</string>
+    <string name="dm_pill_7d">7D</string>
+    <string name="dm_pill_14d">14D</string>
+    <string name="dm_pill_30d">30D</string>
+    <string name="dm_pill_90d">90D</string>
+    <string name="dm_pill_all">ALL</string>
+</resources>

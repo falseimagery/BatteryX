@@ -1,0 +1,523 @@
+package com.batteryx;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class CalcTest {
+    private static final long MIN = 60_000L;
+    private static final long HOUR = 3_600_000L;
+    private static final double DAY = 86_400_000.0;
+
+    // ---------------------------------------------------------------- charge capacity
+
+    @Test
+    public void edgeCapacityIsMahBetweenEdgesPerPercent() {
+        // 2,700 mAh between the 21% and 81% edges is 4,500 mAh per 100%.
+        assertEquals(4500, Calc.edgeCapacity(21, 0, 81, 2700 * 3600.0, 4500), 1e-9);
+    }
+
+    @Test
+    public void edgeCapacityIgnoresTheRoundingOffset() {
+        // The same charge seen with the gauge's whole % offset by any fraction lands on the same edges, so the
+        // estimate doesn't move; only the edge-to-edge mAh enters it.
+        double perPct = 45 * 3600.0; // 45 mAh per %
+        double a = Calc.edgeCapacity(30, 10 * perPct, 90, 70 * perPct, 4500);
+        double b = Calc.edgeCapacity(30, 10.7 * perPct, 90, 70.7 * perPct, 4500);
+        assertEquals(a, b, 1e-9);
+        assertEquals(4500, a, 1e-9);
+    }
+
+    @Test
+    public void edgeCapacityRejectsTooLittleOrImplausible() {
+        assertEquals(-1, Calc.edgeCapacity(50, 0, 54, 200 * 3600.0, 4500), 0); // 4% span
+        assertEquals(-1, Calc.edgeCapacity(-1, 0, 80, 3000 * 3600.0, 4500), 0); // no first edge
+        assertEquals(-1, Calc.edgeCapacity(20, 0, 80, 6000 * 3600.0, 4500), 0); // 10,000 mAh
+        assertEquals(-1, Calc.edgeCapacity(20, 100, 80, 50, 4500), 0); // net loss
+    }
+
+    @Test
+    public void dischargeCapacityIsMahPerPercentDropped() {
+        assertEquals(4000, Calc.dischargeCapacity(100_000, 2500, 4000), 1e-9);
+        assertEquals(-1, Calc.dischargeCapacity(300, 9, 4000), 0); // under the 10% minimum
+        assertEquals(-1, Calc.dischargeCapacity(100_000, 1000, 4000), 0); // 10,000 mAh: implausible
+        assertEquals(3000, Calc.dischargeCapacity(1500, 50, 0), 1e-9); // no design: no plausibility gate
+    }
+
+    // ---------------------------------------------------------------- screen-on rate
+
+    @Test
+    public void pctRateUsesWallClockTimeNotMeasuredTime() {
+        // 10% over 2 h of screen-on, of which the integrator covered only 1 h: 5 %/h, not 10 %/h.
+        Calc.Sot s = Calc.sot(HOUR, 400, 2 * HOUR, 10, true, true, 45, 50);
+        assertTrue(s.fromPct);
+        assertEquals(5, s.pctPerHour, 1e-9);
+        assertEquals(10 * HOUR, s.etaMs);
+        assertEquals(20 * HOUR, s.fullMs);
+    }
+
+    @Test
+    public void currentRateDividesByMahPerPercent() {
+        // 450 mAh over 1 h is 450 mA; at 45 mAh per % that is 10 %/h.
+        Calc.Sot s = Calc.sot(HOUR, 450, HOUR, 3, true, false, 45, 80);
+        assertFalse(s.fromPct);
+        assertEquals(450, s.drainMa, 1e-9);
+        assertEquals(10, s.pctPerHour, 1e-9);
+        assertEquals(8 * HOUR, s.etaMs);
+    }
+
+    @Test
+    public void pctMethodWaitsForFivePercentWhileCurrentIsAvailable() {
+        Calc.Sot early = Calc.sot(20 * MIN, 150, 20 * MIN, 1, true, true, 45, 80);
+        assertFalse(early.fromPct); // 1% after 20 min would be wildly off; mA stands in
+        assertEquals(450, early.drainMa, 1e-9);
+        assertTrue(early.etaMs > 0);
+        Calc.Sot noSensor = Calc.sot(0, 0, 20 * MIN, 2, false, true, 45, 80);
+        assertEquals(-1, noSensor.etaMs); // no sensor: waits for 3%
+    }
+
+    @Test
+    public void noRateBeforeMinimumScreenOn() {
+        Calc.Sot s = Calc.sot(MIN, 10, MIN, 0, true, false, 45, 80);
+        assertEquals(-1, s.etaMs);
+        assertTrue(Double.isNaN(s.drainMa));
+    }
+
+    // ---------------------------------------------------------------- health
+
+    @Test
+    public void twoAgreeingChargesAreNotCertain() {
+        // Two identical charges: no observed scatter, so the prior (2%, 3 df) speaks: pooled variance
+        // 3 x 0.02^2 / 4, over 2 charges, plus 1 point of calibration (the cross-check agrees, so no method bias).
+        Calc.Health h = Calc.health(new double[]{4000, 4000}, new double[]{60, 60}, 4000, 2.0, 4000, 0, Double.NaN, Double.NaN);
+        double random = Math.sqrt(3 * 0.0004 / 4 / 2) * 100;
+        assertEquals(random, h.randomSePct, 1e-9);
+        assertEquals(4, h.randomDf, 1e-12);
+        assertEquals(1.0, h.systematicSePct, 1e-12);
+        double total = Math.hypot(random, 1.0);
+        double df = 4 * Math.pow(total / random, 4);
+        assertEquals(100 * TDist.central(2.0 / total, df), h.confidencePct, 1e-9);
+        assertTrue(h.confidencePct > 65 && h.confidencePct < 85);
+    }
+
+    @Test
+    public void oneChargeGivesALowConfidence() {
+        Calc.Health h = Calc.health(new double[]{4000}, new double[]{60}, 4000, 2.0, 4000, 0, Double.NaN, Double.NaN);
+        assertEquals(0.02, h.randomRelSe, 1e-12); // the prior alone
+        assertTrue(h.confidencePct > 45 && h.confidencePct < 70);
+        Calc.Health noDesign = Calc.health(new double[]{4000, 4100}, new double[]{60, 60}, 0, 2.0, 4000, 0, Double.NaN, Double.NaN);
+        assertTrue(Double.isNaN(noDesign.confidencePct));
+        assertTrue(noDesign.randomRelSe > 0); // still known as a fraction of capacity
+    }
+
+    @Test
+    public void noConfidenceUntilCrossChecked() {
+        Calc.Health h = Calc.health(new double[]{4000, 4010, 3990}, new double[]{60, 60, 60}, 4000, 2.0, -1, 0, Double.NaN, Double.NaN);
+        assertTrue(Double.isNaN(h.confidencePct)); // the charge method's own bias is unknown without it
+        assertTrue(h.capacityMah > 0);
+    }
+
+    @Test
+    public void crossCheckDisagreementBecomesBias() {
+        // 10 agreeing charges at 4,000 against a discharge capacity of 3,800: 5% apart, far more than either
+        // method's random error explains, so the excess is taken as the charge method's bias.
+        double[] caps = new double[10];
+        double[] w = new double[10];
+        java.util.Arrays.fill(caps, 4000);
+        java.util.Arrays.fill(w, 60);
+        Calc.Health agree = Calc.health(caps, w, 4000, 2.0, 4000, 0.005, Double.NaN, Double.NaN);
+        Calc.Health apart = Calc.health(caps, w, 4000, 2.0, 3800, 0.005, Double.NaN, Double.NaN);
+        assertEquals(0, agree.methodBias, 0);
+        assertEquals(0.05, apart.crossDiff, 1e-12);
+        double chance = apart.randomRelSe * apart.randomRelSe + 0.005 * 0.005;
+        assertEquals(Math.sqrt(0.0025 - chance), apart.methodBias, 1e-12);
+        assertTrue(apart.confidencePct < agree.confidencePct - 40);
+    }
+
+    @Test
+    public void leaveOneOutWidensForHeavierScatter() {
+        // Charges spread ~10%, far wider than the prior's 3% (none far enough out to be outliers): pooling with
+        // the prior understates their scatter, the check sees it and widens the random part. Consistent charges
+        // are left alone.
+        double[] wide = {3400, 3600, 3800, 3920, 4080, 4200, 4400, 4600};
+        double[] w = new double[wide.length];
+        java.util.Arrays.fill(w, 60);
+        Calc.Health h = Calc.health(wide, w, 4000, 2.0, 4000, 0, Double.NaN, Double.NaN);
+        assertEquals(0, h.outliers);
+        assertTrue(h.looRatio > 1);
+        assertEquals(h.scatter / Math.sqrt(8) * Math.sqrt(h.looRatio), h.randomRelSe, 1e-12);
+        double[] calm = {4000, 4010, 3990, 4005, 3995, 4002, 3998, 4008};
+        Calc.Health c = Calc.health(calm, w, 4000, 2.0, 4000, 0, Double.NaN, Double.NaN);
+        assertTrue(c.looRatio < 1);
+        assertEquals(c.scatter / Math.sqrt(8), c.randomRelSe, 1e-12); // never narrowed
+    }
+
+    @Test
+    public void stepUncertaintyBound() {
+        assertEquals(Math.sqrt(100 / 4.0) / 500, Calc.stepUncertainty(100, 500), 1e-15);
+        assertTrue(Double.isNaN(Calc.stepUncertainty(0, 500)));
+    }
+
+    @Test
+    public void normalCdf() {
+        assertEquals(0.5, Calc.normalCdf(0), 1e-7);
+        assertEquals(0.975000, Calc.normalCdf(1.959964), 1e-6);
+        assertEquals(0.158655, Calc.normalCdf(-1), 1e-6);
+    }
+
+    @Test
+    public void calibrationCapsConfidence() {
+        // However many charges agree, the shared 1% calibration remains: P(|Z| <= 2) = 95.45% on a new battery.
+        double[] caps = new double[200];
+        double[] w = new double[200];
+        java.util.Arrays.fill(caps, 4000);
+        java.util.Arrays.fill(w, 60);
+        assertEquals(95.45, Calc.health(caps, w, 4000, 2.0, 4000, 0, Double.NaN, Double.NaN).confidencePct, 0.05);
+    }
+
+    @Test
+    public void combinedConfidence() {
+        assertEquals(0.9545, Calc.confidence(2, 0, 5, 1), 1e-4); // systematic part only: the normal
+        assertEquals(1.0, Calc.confidence(2, 0, 5, 0), 0);
+        assertTrue(Double.isNaN(Calc.confidence(2, 1, 0, 1)));
+        assertTrue(Calc.confidence(2, 1, 3, 0) < Calc.confidence(2, 1, 30, 0)); // fewer df, wider
+    }
+
+    @Test
+    public void longerChargesWeighMore() {
+        Calc.Health h = Calc.health(new double[]{4000, 4300}, new double[]{90, 30}, 4500, 2.0, -1, 0, Double.NaN, Double.NaN);
+        assertEquals((4000 * 90 + 4300 * 30) / 120.0, h.capacityMah, 1e-9);
+    }
+
+    @Test
+    public void outlierIsRejected() {
+        Calc.Health h = Calc.health(new double[]{4000, 4010, 3990, 4005, 3995, 4600},
+                new double[]{60, 60, 60, 60, 60, 60}, 4500, 2.0, -1, 0, Double.NaN, Double.NaN);
+        assertEquals(1, h.outliers);
+        assertEquals(5, h.sessions);
+        assertEquals(4000, h.capacityMah, 1e-9);
+    }
+
+    @Test
+    public void confidenceGrowsWithAgreementAndCharges() {
+        double[] w = {60, 60, 60, 60};
+        double loose = Calc.health(new double[]{3700, 4300, 3800, 4200}, w, 4000, 2.0, 4000, 0, Double.NaN, Double.NaN).confidencePct;
+        double tight = Calc.health(new double[]{3980, 4020, 3990, 4010}, w, 4000, 2.0, 4000, 0, Double.NaN, Double.NaN).confidencePct;
+        assertTrue(loose < tight);
+        assertTrue(tight < 95.45);
+        double two = Calc.health(new double[]{3980, 4020}, new double[]{60, 60}, 4000, 2.0, 4000, 0, Double.NaN, Double.NaN).confidencePct;
+        assertTrue(two < tight);
+    }
+
+    // ---------------------------------------------------------------- wear
+
+    @Test
+    public void ratedProjection() {
+        // 90% health, 1000 rated cycles at 0.5 a day: 0.01 points a day from cycles, plus 2.5 ÷ 365 from age:
+        // 10 ÷ 0.016849 = 593.5, 593 days (cycles alone would say 1000).
+        assertEquals(593, Calc.daysTo80(90, 0.5, 1000));
+        // A phone that's barely charged still ages: 10 points at 2.5 a year is 4 years.
+        assertEquals(1460, Calc.daysTo80(90, 0, 1000));
+        assertEquals(0, Calc.daysTo80(79.5, 0.5, 1000));
+        assertEquals(-1, Calc.daysTo80(Double.NaN, 0.5, 1000));
+        assertEquals(-1, Calc.daysTo80(95, Double.NaN, 1000));
+    }
+
+    @Test
+    public void temperatureIsTakenOutOfTheTrend() {
+        // No wear at all, but charges in the warm second month read 0.2 points per °C higher: time alone sees
+        // a rise, with temperature in the fit the slope is flat and the temperature effect is found.
+        double[] x = new double[12];
+        double[] y = new double[12];
+        double[] t = new double[12];
+        for (int i = 0; i < 12; i++) {
+            x[i] = i * 5 * DAY;
+            t[i] = 25 + (i < 6 ? 0 : 8) + (i % 3 - 1) * 2; // a step in season plus day-to-day spread
+            y[i] = 95 + 0.2 * (t[i] - 25);
+        }
+        Calc.LineFit plain = Calc.LineFit.of(x, y);
+        Calc.LineFit warm = Calc.LineFit.of(x, y, t);
+        assertTrue(plain.slopePerDay > 0.01);
+        assertEquals(0, warm.slopePerDay, 1e-9);
+        assertEquals(0.2, warm.perDegree, 1e-9);
+        // Temperature moving in lockstep with time can't be separated from it.
+        assertTrue(Calc.LineFit.of(x, y, x.clone()) == null);
+    }
+
+    @Test
+    public void trendNeedsAMonthAndADecline() {
+        long now = (long) (100 * DAY);
+        // -0.1 points a day from 100% at day 0: at day 100 it is 90%, so 80% is 100 days away.
+        double[] x = {0, 15 * DAY, 30 * DAY, 45 * DAY};
+        double[] y = {100, 98.5, 97, 95.5};
+        assertEquals(100, Calc.trendDaysTo80(Calc.LineFit.of(x, y), now));
+        assertEquals(-1, Calc.trendDaysTo80(Calc.LineFit.of(new double[]{0, 10 * DAY, 20 * DAY},
+                new double[]{100, 99, 98}), now));
+        assertEquals(-1, Calc.trendDaysTo80(Calc.LineFit.of(x, new double[]{95, 96, 97, 98}), now)); // rising
+    }
+
+    @Test
+    public void scatterIsNotWear() {
+        // A flat battery whose charges scatter by about a point: the fitted slope happens to point down
+        // (-0.011 points a day, which would have read "~3 yrs 9 mo"), but scatter explains it (t = -0.53).
+        double[] x = {0, 8 * DAY, 16 * DAY, 24 * DAY, 32 * DAY, 40 * DAY};
+        Calc.LineFit flat = Calc.LineFit.of(x, new double[]{95.2, 94.1, 95.8, 94.6, 95.0, 94.3});
+        assertEquals(-12.0 / 1120, flat.slopePerDay, 1e-12);
+        assertEquals(-0.528, flat.slopePerDay / flat.slopeSePerDay, 0.001);
+        assertFalse(flat.precise());
+        assertEquals(-1, Calc.trendDaysTo80(flat, (long) (40 * DAY)));
+        // A real decline of 0.1 points a day shows through the same amount of noise.
+        Calc.LineFit wearing = Calc.LineFit.of(new double[]{0, 10 * DAY, 20 * DAY, 30 * DAY, 40 * DAY},
+                new double[]{100.1, 98.9, 98.1, 96.9, 96.0});
+        assertTrue(wearing.precise());
+        assertTrue(Calc.trendDaysTo80(wearing, (long) (40 * DAY)) > 0);
+        // Significant at 95% (t = -3.25, above 3.18 on 3 degrees of freedom) but not yet precise: projecting from
+        // it could be far off.
+        Calc.LineFit early = Calc.LineFit.of(new double[]{0, 10 * DAY, 20 * DAY, 30 * DAY, 40 * DAY},
+                new double[]{100.0, 99.3, 99.6, 98.8, 98.8});
+        assertEquals(-3.25, early.slopePerDay / early.slopeSePerDay, 0.01);
+        assertTrue(TDist.central(early.slopePerDay / early.slopeSePerDay, 3) >= 0.95);
+        assertFalse(early.precise());
+        assertEquals(-1, Calc.trendDaysTo80(early, (long) (40 * DAY)));
+    }
+
+    // ---------------------------------------------------------------- fuel gauge
+
+    @Test
+    public void realGaugeVerdictHoldsThroughADischarge() {
+        // A real counter on a 95%-health 5,000 mAh battery. At 20% the rounding tolerance (5%) would call it
+        // "design"; the verdict taken high up holds all the way down instead of flipping.
+        assertTrue(Calc.gauge(4750 * 0.2, 20, 5000).reportsDesign);
+        boolean judged = false;
+        boolean trusted = false;
+        for (int level = 100; level >= 10; level--) {
+            Calc.Gauge g = Calc.gauge(4750 * level / 100.0, level, 5000);
+            if (Calc.judgesGauge(level, judged)) {
+                trusted = g.usable;
+                judged = true;
+            }
+            assertTrue("level " + level, trusted);
+        }
+    }
+
+    @Test
+    public void counterThatIsNotAMeasurementIsNeverTrusted() {
+        for (int level = 10; level <= 100; level++) {
+            // level x design, the gauge's finer SOC 0.4% off the displayed level
+            Calc.Gauge design = Calc.gauge(5000 * (level - 0.4) / 100.0, level, 5000);
+            assertTrue(design.reportsDesign);
+            assertFalse(design.usable);
+            // level x a fixed number far from design (a Galaxy S24 FE reads 2,375 mAh at 100% on 4,565 mAh)
+            assertFalse(Calc.gauge(2375 * level / 100.0, level, 4565).usable);
+        }
+        assertTrue(Calc.gauge(500, 9, 5000) == null); // too coarse below 10%
+    }
+
+    @Test
+    public void gaugeIsJudgedFrom80PercentOrWhenUnjudged() {
+        assertTrue(Calc.judgesGauge(30, false)); // a new install isn't left without a verdict until 80%
+        assertFalse(Calc.judgesGauge(79, true));
+        assertTrue(Calc.judgesGauge(80, true));
+    }
+
+    // ---------------------------------------------------------------- temperature
+
+    @Test
+    public void temperatureAverageIsTimeWeighted() {
+        // 20 °C for 3 h then 40 °C for 1 h: 25 °C, not the 30 °C a plain mean of two samples gives.
+        long[] ts = {0, 3 * HOUR};
+        int[] deci = {200, 400};
+        double[] r = Calc.tempStats(ts, deci, 2, 0, 4 * HOUR, 4 * HOUR);
+        assertEquals(20, r[0], 1e-9);
+        assertEquals(25, r[1], 1e-9);
+        assertEquals(40, r[2], 1e-9);
+    }
+
+    @Test
+    public void temperatureGapIsNotHeld() {
+        // A reading 5 h before the next one only holds for the 90 min gap limit.
+        long[] ts = {0, 5 * HOUR};
+        int[] deci = {300, 300};
+        double[] r = Calc.tempStats(ts, deci, 2, 0, 5 * HOUR + 30 * MIN, 90 * MIN);
+        assertEquals(30, r[1], 1e-9);
+        assertTrue(Calc.tempStats(new long[0], new int[0], 0, 0, HOUR, 90 * MIN) == null);
+    }
+
+    // ---------------------------------------------------------------- health confidence & wear tests
+
+    @Test
+    public void tiedCapacitiesStillRejectExtremeOutlier() {
+        Calc.Health h = Calc.health(new double[]{4000, 4000, 4000, 4000, 5200},
+                new double[]{60, 60, 60, 60, 60}, 4500, 2.0, -1, 0, Double.NaN, Double.NaN);
+        assertEquals(1, h.outliers);
+        assertEquals(4, h.sessions);
+        assertEquals(4000, h.capacityMah, 1e-9);
+    }
+
+    @Test
+    public void differentSensorCrossCheckNeverShrinksDisagreement() {
+        double[] caps = {4000, 4000, 4000, 4000, 4000, 4000};
+        double[] w = {60, 60, 60, 60, 60, 60};
+        // Charge vs fuel-gauge (different sensor): 10% apart must NOT be shrunk by 80/2000.
+        Calc.Health h = Calc.health(caps, w, 4000, 2.0, 3600, 0.005, 2000, 80, false);
+        assertTrue("methodBias should stay ~0.10, was " + h.methodBias, h.methodBias > 0.09);
+        assertTrue("confidence should be low when sensors disagree by 10%, was " + h.confidencePct,
+                h.confidencePct < 30);
+    }
+
+    @Test
+    public void applySecondCrossCheckWidensWhenGaugeDisagrees() {
+        double[] caps = {4000, 4000, 4000, 4000, 4000, 4000};
+        double[] w = {60, 60, 60, 60, 60, 60};
+        Calc.Health h = Calc.health(caps, w, 4000, 2.0, 4000, 0.005, 2000, 400, true);
+        double before = h.confidencePct;
+        Calc.applySecondCrossCheck(h, 3600, 0.005, 4000, 2.0);
+        assertTrue(h.confidencePct < before - 50);
+    }
+
+    @Test
+    public void offsetModelRejectsSlowChargerAndHugeOffset() {
+        double[] caps = {4000, 4000, 4000, 4000};
+        double[] w = {60, 60, 60, 60};
+        // Slow USB charger (chargeMa 500 < 2 * dischargeMa 400): must not overshoot capacity above 4000.
+        Calc.Health slow = Calc.health(caps, w, 4000, 2.0, 3600, 0.005, 500, 400, true);
+        assertEquals(4000, slow.capacityMah, 1e-9);
+        assertTrue(slow.methodBias > 0.09);
+        // Huge 20% gap at 300 mA implies ~70 mA offset (> 50 mA cap): clamped and treated as methodBias.
+        Calc.Health huge = Calc.health(caps, w, 4000, 2.0, 3200, 0.005, 2000, 300, true);
+        assertEquals(4000, huge.capacityMah, 1e-9);
+        assertTrue(Math.abs(huge.offsetMa) <= Calc.MAX_OFFSET_MA + 1e-9);
+        assertTrue(huge.methodBias > 0.19);
+    }
+
+    @Test
+    public void robustTrendRejectsOutlierAndSmallDfTempFit() {
+        // 4 points with temperature has df = 1: even a 4.5-SE slope must NOT count as precise wear.
+        double[] x4 = {0, 12 * DAY, 24 * DAY, 36 * DAY};
+        double[] t4 = {25, 30, 26, 31};
+        double[] y4 = {96.0, 96.4, 95.3, 95.8};
+        Calc.LineFit smallDf = Calc.LineFit.of(x4, y4, t4);
+        assertFalse(smallDf != null && smallDf.precise());
+
+        // 7 points with a single gross leverage outlier at the end: robust fit ignores the outlier.
+        double[] x7 = {0, 10 * DAY, 20 * DAY, 30 * DAY, 40 * DAY, 50 * DAY, 60 * DAY};
+        double[] y7 = {96.0, 95.5, 95.0, 94.5, 94.0, 93.5, 82.0};
+        Calc.LineFit robust = Calc.LineFit.ofRobust(x7, y7, null);
+        assertEquals(-0.05, robust.slopePerDay, 1e-6);
+        assertEquals(6, robust.n);
+    }
+
+    @Test
+    public void chargingTempAvgIsTimeWeighted() {
+        // 30 °C for 5 min, then 40 °C sampled 10 times in 1 min: time-weighted mean is ~31.4 °C, not ~39 °C.
+        long[] ts = {0, 5 * MIN, 5 * MIN + 6000, 5 * MIN + 12000, 5 * MIN + 18000, 6 * MIN};
+        int[] deci = {300, 300, 400, 400, 400, 400};
+        double avg = Calc.chargingTempAvg(ts, deci, ts.length, 10 * MIN);
+        assertTrue("expected ~31.6, got " + avg, avg > 30.5 && avg < 32.5);
+    }
+
+    @Test
+    public void chargeEtaAccountsForCvTaper() {
+        // 50% -> 100% at 45 mAh/%: 30% CC + 20% CV × ((e^(20/15)-1)/(20/15)) ≈ 71.905% effective; at 3235.7 mA -> 1 h.
+        double cvFactor = (Math.exp(20.0 / 15.0) - 1.0) / (20.0 / 15.0);
+        double maForOneHour = (30.0 + 20.0 * cvFactor) * 45.0;
+        assertEquals(HOUR, Calc.chargeEtaMs(50, maForOneHour, 45), 1000);
+        assertEquals(-1, Calc.chargeEtaMs(100, 500, 45));
+        assertEquals(-1, Calc.chargeEtaMs(50, 0, 45));
+    }
+
+    // ---------------------------------------------------------------- edge-case regression tests
+
+    @Test
+    public void tinyNonZeroMadFloorPreservesNormalSession() {
+        // Quantized gauge with tiny non-zero MAD (1 mAh) must not drop a normal +1.5% charge, while still
+        // rejecting a gross outlier.
+        double[] caps = {4000, 4000, 4001, 4002, 4060};
+        double[] w = {60, 60, 60, 60, 60};
+        Calc.Health h = Calc.health(caps, w, 4500, 2.0, -1, 0, Double.NaN, Double.NaN);
+        assertEquals(0, h.outliers);
+        assertEquals(5, h.sessions);
+
+        double[] withOutlier = {4000, 4000, 4001, 4002, 4060, 4500};
+        double[] w6 = {60, 60, 60, 60, 60, 60};
+        Calc.Health ho = Calc.health(withOutlier, w6, 4500, 2.0, -1, 0, Double.NaN, Double.NaN);
+        assertEquals(1, ho.outliers);
+        assertEquals(5, ho.sessions);
+    }
+
+    @Test
+    public void slowChargerSameDirOffsetBudgetsShift() {
+        double[] caps = {4000, 4000, 4000, 4000, 4000};
+        double[] w = {60, 60, 60, 60, 60};
+        // Slow USB (600 mA vs 400 mA discharge, ratio 1.5 < 2.0) with 2% crossDiff: partial same-dir
+        // cancellation amplifies true charge shift by discharge/(charge-discharge) = 2x, so methodShift must
+        // reflect that rather than staying 0.
+        Calc.Health slow = Calc.health(caps, w, 4000, 2.0, 3920, 0.004, 600, 400, true);
+        assertEquals(4000, slow.capacityMah, 1e-9);
+        assertTrue("expected methodShift > 0.02, was " + slow.methodShift, slow.methodShift > 0.02);
+        assertTrue("slow charger confidence should drop cautiously, was " + slow.confidencePct,
+                slow.confidencePct < 55);
+    }
+
+    @Test
+    public void independentSensorDisagreementSetsShift() {
+        double[] caps = {4000, 4000, 4000, 4000, 4000, 4000};
+        double[] w = {60, 60, 60, 60, 60, 60};
+        // Gauge-only (crossFromSameSensor = false) with 8% disagreement: both methodBias and methodShift carry
+        // the excess so confidence drops substantially below Gaussian-only (~22%).
+        Calc.Health gaugeOnly = Calc.health(caps, w, 4000, 2.0, 3680, 0.005, 2000, 200, false);
+        assertTrue("methodShift should be ~0.08, was " + gaugeOnly.methodShift, gaugeOnly.methodShift > 0.075);
+        assertTrue("confidence should be < 15% on 8% independent disagreement, was " + gaugeOnly.confidencePct,
+                gaugeOnly.confidencePct < 15);
+
+        // Dual cross-check: agreeing current sensor + 8% disagreeing fuel gauge via applySecondCrossCheck.
+        Calc.Health dual = Calc.health(caps, w, 4000, 2.0, 4000, 0.005, 2000, 200, true);
+        Calc.applySecondCrossCheck(dual, 3680, 0.005, 4000, 2.0);
+        assertTrue("second cross-check methodShift should be ~0.08, was " + dual.methodShift,
+                dual.methodShift > 0.075);
+        assertTrue("second cross-check confidence should be < 15%, was " + dual.confidencePct,
+                dual.confidencePct < 15);
+    }
+
+    @Test
+    public void shrunkMeasuredDischargeDoesNotUnderstateOffsetShift() {
+        double[] caps = {4100, 4100, 4100, 4100, 4100, 4100};
+        double[] w = {60, 60, 60, 60, 60, 60};
+        // Large positive signed offset shrinks measured dischargeMa from 100 mA to 60 mA (d = +0.415).
+        // Unshrunk effDisMa widens methodShift above the raw dischargeMa/(chargeMa±dischargeMa) value (~0.015).
+        Calc.Health h = Calc.health(caps, w, 4000, 2.0, 2400, 0.005, 1640, 60, true);
+        assertTrue("methodShift should reflect unshrunk discharge current (> 0.02), was " + h.methodShift,
+                h.methodShift > 0.02);
+        assertTrue("confidence should drop below 55%, was " + h.confidencePct, h.confidencePct < 55);
+    }
+
+    @Test
+    public void chargeEtaIsSmoothAcross80Percent() {
+        long at79 = Calc.chargeEtaMs(79, 2000, 45);
+        long at80 = Calc.chargeEtaMs(80, 2000, 45);
+        long at90 = Calc.chargeEtaMs(90, 1000, 45);
+        long at99 = Calc.chargeEtaMs(99, 500, 45);
+        // 79% -> 80% drops by only ~1% CC (~2.3%), never a -24% discontinuity cliff.
+        double dropFrac = (at79 - at80) / (double) at79;
+        assertTrue("79->80 drop should be ~2.3%, was " + dropFrac, dropFrac > 0.01 && dropFrac < 0.04);
+        assertTrue(at80 > 0 && at90 > 0 && at99 > 0);
+        // At 99%, cvFactor is close to 1.0 (~1.034x): 1% * 45 mAh / 500 mA ≈ 324 s -> ~335 s.
+        assertEquals(Math.round(45.0 * ((Math.exp(1.0 / 15.0) - 1.0) / (1.0 / 15.0)) / 500.0 * HOUR), at99, 500);
+    }
+
+    @Test
+    public void chargingTempAvgSkipsPauseGaps() {
+        // 30 °C for 5 min, then a 25-min pause gap (> 10-min maxHoldMs), then 40 °C for 5 min:
+        // skipping the gap gives an exact 35.0 °C average rather than weighting the pause transition.
+        long[] ts = {0, 5 * MIN, 30 * MIN, 35 * MIN};
+        int[] deci = {300, 300, 400, 400};
+        assertEquals(35.0, Calc.chargingTempAvg(ts, deci, 4, 10 * MIN), 1e-9);
+
+        // Asymmetric: 30 °C for 2 min, 25-min pause, 30 °C -> 40 °C jump across pause, 40 °C for 8 min -> 38.0 °C.
+        long[] ts2 = {0, 2 * MIN, 27 * MIN, 35 * MIN};
+        int[] deci2 = {300, 300, 400, 400};
+        assertEquals(38.0, Calc.chargingTempAvg(ts2, deci2, 4, 10 * MIN), 1e-9);
+    }
+}
