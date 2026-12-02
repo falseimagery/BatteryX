@@ -36,9 +36,11 @@ trap 'rm -rf "$OUT"' EXIT
 mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex"
 
 "$BT/aapt2" compile --dir "$MAIN/res" -o "$OUT/res.zip"
+# Strip optional GitHub self-updater permissions so F-Droid builds remain 100% offline.
+grep -v -E 'android\.permission\.(INTERNET|REQUEST_INSTALL_PACKAGES)' "$MAIN/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
 "$BT/aapt2" link \
     -I "$ANDROID_JAR" \
-    --manifest "$MAIN/AndroidManifest.xml" \
+    --manifest "$OUT/AndroidManifest.xml" \
     --java "$OUT/gen" \
     --min-sdk-version 26 \
     --target-sdk-version 35 \

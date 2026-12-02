@@ -1,4 +1,4 @@
-BatteryX is a lightweight, 100% offline Android battery analytics app built around direct hardware measurements and transparent statistics. It has zero ads, zero telemetry, zero third-party runtime libraries, and does not request internet access.
+BatteryX is a lightweight, local-first Android battery analytics app built around direct hardware measurements and transparent statistics. It has zero ads, zero telemetry, zero third-party runtime libraries, and zero background network activity. All measurements work completely offline—internet access is only needed if you manually use the built-in Check for updates button in GitHub release builds (F-Droid builds strip internet permissions completely).
 
 Features:
 - Classic Mode: Glanceable single-screen AMOLED-black layout with zero scrolling. Tap any row to see the exact numbers behind each metric.

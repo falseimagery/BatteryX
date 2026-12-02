@@ -1,0 +1,2 @@
+- Ayarlar'a manuel "Güncellemeleri kontrol et" düğmesi eklendi (GitHub sürümleri): yeni sürüm kontrolü, sürüm notu önizlemesi, SHA-256 doğrulaması ve tek dokunuşla uygulama içi güncelleme.
+- Arka planda ağ trafiği yoktur; internet yalnızca siz güncelleme kontrolü yaptığınızda kullanılır. F-Droid (build.sh) derlemeleri güncelleme izinlerini otomatik olarak kaldırır.

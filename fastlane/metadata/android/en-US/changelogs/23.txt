@@ -1,0 +1,2 @@
+- Added a manual "Check for updates" button in Settings (GitHub builds) to check GitHub Releases, preview release notes, verify the APK's SHA-256 hash, and update in-place via Android's native installer.
+- Zero background network traffic: internet is only used when you tap Check for updates. F-Droid builds via build.sh automatically strip updater permissions.

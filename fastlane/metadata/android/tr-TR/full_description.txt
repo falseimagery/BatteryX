@@ -1,4 +1,4 @@
-BatteryX, doğrudan donanım ölçümleri ve şeffaf istatistikler üzerine kurulu, hafif ve tamamen çevrimdışı bir Android pil analizi uygulamasıdır. Reklam, izleyici, üçüncü parti kütüphane ve internet izni içermez.
+BatteryX, doğrudan donanım ölçümleri ve şeffaf istatistikler üzerine kurulu, hafif ve yerel odaklı bir Android pil analizi uygulamasıdır. Reklam, izleyici, üçüncü parti kütüphane ve arka plan ağ trafiği içermez. Tüm ölçümler tamamen çevrimdışı çalışır; internet yalnızca GitHub sürümünde Ayarlar'dan manuel olarak Güncellemeleri kontrol et düğmesine bastığınızda kullanılır (F-Droid derlemesinde internet izni tamamen kaldırılır).
 
 Özellikler:
 - Klasik Mod: Kaydırma gerektirmeyen, tek ekranlık saf AMOLED siyah arayüz. Herhangi bir satıra dokunarak hesaplamanın ayrıntılarını görebilirsiniz.

@@ -1,6 +1,6 @@
 # BatteryX
 
-**BatteryX** is a lightweight, offline Android battery analytics app built around direct hardware measurements and transparent statistics. It tracks screen-on time, standby drain, real battery health, charging curves, cycle wear, and battery temperature in a pure AMOLED-black interface—with zero ads, zero telemetry, zero third-party runtime libraries, and an APK under 160 KB.
+**BatteryX** is a lightweight, local-first Android battery analytics app built around direct hardware measurements and transparent statistics. It tracks screen-on time, standby drain, real battery health, charging curves, cycle wear, and battery temperature in a pure AMOLED-black interface—with zero ads, zero telemetry, zero third-party runtime libraries, and an APK under 170 KB.
 
 ## Screenshots
 
@@ -20,7 +20,8 @@
 
 ## Highlights
 
-- **Ultra-lightweight & self-contained:** Written in plain Android Java with zero external runtime dependencies and no `INTERNET` permission.
+- **Ultra-lightweight & self-contained:** Written in plain Android Java with zero external runtime dependencies. Everything runs locally on your device—internet access is only used when you manually tap **Check for updates** in Settings.
+- **One-tap in-app updater:** Check for new GitHub Releases right inside Settings, preview the changelog, and update in-place with SHA-256 verification without manually downloading from a browser.
 - **Two tailored views:** Switch between a glanceable, single-screen **Classic Mode** (no scrolling) and a 4-tab **Detailed Mode** with interactive, touch-scrubbable charts.
 - **Honest confidence scores:** Both screen-on time and battery health include calibrated confidence numbers that tell you how reliable each estimate actually is—and wait until enough real data exists rather than guessing.
 - **Zero standby penalty:** Uses a CPU wake lock only while actively measuring a charge session; unplugged standby lets the phone enter deep sleep normally.
@@ -122,22 +123,26 @@ Open **Settings → Export all logs** to save a timestamped ZIP archive (`Batter
 - **General:** Detailed mode toggle, Language (`English` / `Türkçe`), Temperature unit (`°C` / `°F`).
 - **Screen-on time:** Calculation method (`Measured current` or `Battery % drop`), Data window.
 - **Battery:** Health window, Minimum charge gain, Rated cycles to 80%, Custom design capacity (with auto-detection).
-- **Device:** Current sensor status & recalibration, Battery optimization shortcut (for reliable background measurement).
+- **Device:** Current sensor status & recalibration, Battery optimization shortcut (for reliable background measurement), and **Check for updates** (manual one-tap GitHub Releases updater).
 - **Data:** Export all logs (ZIP), Erase all data.
 
 ---
 
 ## Privacy & Permissions
 
-BatteryX works **100% offline** and stores all measurements locally in a private SQLite database (`android:allowBackup="false"`). It does not request internet access.
+All battery measurements, statistics, and history stay **100% local on your device** in a private SQLite database (`android:allowBackup="false"`). BatteryX has zero ads, zero analytics, and zero background network activity.
 
-Only four permissions are declared in [AndroidManifest.xml](app/src/main/AndroidManifest.xml):
+You do **not** need an internet connection to use BatteryX—the GitHub release APK only uses `INTERNET` and `REQUEST_INSTALL_PACKAGES` when you manually tap **Settings → Check for updates** to check GitHub Releases, verify the APK's SHA-256 digest, and install an update directly in-app. *(F-Droid builds compiled with [build.sh](build.sh) automatically strip both updater permissions for a purely offline build.)*
+
+Permissions declared in [AndroidManifest.xml](app/src/main/AndroidManifest.xml):
 
 | Permission | Purpose |
 |---|---|
 | `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` | Keeps background battery measurement running reliably |
 | `RECEIVE_BOOT_COMPLETED` | Automatically resumes measurement after a device reboot or app update |
 | `WAKE_LOCK` | Held only while actively measuring a charging session; never held during unplugged standby |
+| `INTERNET` *(GitHub build only)* | Used **only** when you manually tap *Check for updates* to fetch the latest GitHub Release (never in the background) |
+| `REQUEST_INSTALL_PACKAGES` *(GitHub build only)* | Hands the SHA-256-verified update APK to Android's native installer when you tap *Update* |
 
 ---
 
@@ -146,6 +151,7 @@ Only four permissions are declared in [AndroidManifest.xml](app/src/main/Android
 1. Download the latest **`BatteryX.apk`** from the [Releases](../../releases) page.
 2. Open the APK on your Android device (Android 8.0 / API 26 or newer) and allow installation from your browser or file manager.
 3. Open **Settings → Battery optimisation** inside BatteryX and set it to **Unrestricted** so Android does not stop background measurement.
+4. For future releases, simply tap **Settings → Check for updates** inside BatteryX to check and update directly in-app.
 
 Official release APKs are signed with certificate SHA-256:
 ```
@@ -205,6 +211,8 @@ app/src/main/
     TDist.java              Student's t distribution utilities
     Db.java                 SQLite schema and queries
     Exporter.java           Full ZIP log exporter
+    Updater.java            Manual-only HTTPS GitHub Releases updater with SHA-256 verification
+    UpdateReceiver.java     PackageInstaller session callback receiver
     ...
   res/                      Vector icons, AMOLED theme, EN & TR string tables
 app/src/test/java/com/batteryx/
