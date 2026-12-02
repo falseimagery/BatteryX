@@ -92,9 +92,9 @@
     <string name="restricted">Restricted</string>
     <string name="not_available_device">Not available on this device</string>
     <string name="check_updates">Check for updates</string>
+    <string name="check_btn">Check</string>
     <string name="checking_updates">Checking…</string>
     <string name="up_to_date">Up to date</string>
-    <string name="update_available_short">v%1$s available</string>
     <string name="update_available_title">Update available (v%1$s)</string>
     <string name="update_available_body">BatteryX v%1$s (%2$s) is ready to install.</string>
     <string name="update_now">Update</string>

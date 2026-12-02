@@ -90,9 +90,9 @@
     <string name="restricted">Kısıtlı</string>
     <string name="not_available_device">Bu cihazda mevcut değil</string>
     <string name="check_updates">Güncellemeleri kontrol et</string>
+    <string name="check_btn">Kontrol</string>
     <string name="checking_updates">Kontrol ediliyor…</string>
     <string name="up_to_date">Güncel</string>
-    <string name="update_available_short">v%1$s mevcut</string>
     <string name="update_available_title">Güncelleme mevcut (v%1$s)</string>
     <string name="update_available_body">BatteryX v%1$s (%2$s) yüklenmeye hazır.</string>
     <string name="update_now">Güncelle</string>

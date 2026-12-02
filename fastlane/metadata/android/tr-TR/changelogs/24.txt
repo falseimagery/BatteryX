@@ -1,0 +1,1 @@
+- Ayarlar'daki "Güncellemeleri kontrol et" düğmesi zümrüt simge rozeti, dönen kontrol/indirme animasyonu ve hap biçimli durum/güncelleme düğmesiyle yenilendi.

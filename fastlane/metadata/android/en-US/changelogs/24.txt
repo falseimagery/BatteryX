@@ -1,0 +1,1 @@
+- Redesigned the Settings "Check for updates" control with an emerald icon badge, smooth check/download spinner animation, and pill-style status & update action button.

@@ -1,11 +1,13 @@
 package com.batteryx;
 
+import android.animation.ObjectAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -15,8 +17,10 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.LinearInterpolator;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -50,12 +54,19 @@ public final class SettingsActivity extends Activity {
     private static volatile Updater.Release pendingInstall;
     private static volatile Updater.Release latestAvailable;
 
+    private static final int UPDATE_STATE_IDLE = 0;
+    private static final int UPDATE_STATE_BUSY = 1;
+    private static final int UPDATE_STATE_UP_TO_DATE = 2;
+    private static final int UPDATE_STATE_AVAILABLE = 3;
+
     private final Handler ui = new Handler(Looper.getMainLooper());
     private Engine engine;
     private Settings st;
     private LinearLayout content;
     private TextView sensorView;
-    private TextView updateView;
+    private TextView updatePill;
+    private ImageView updateIcon;
+    private ObjectAnimator updateSpinner;
     private AlertDialog activeDialog;
     private boolean shownUnrestricted;
 
@@ -115,6 +126,7 @@ public final class SettingsActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopUpdateSpinner();
         if (activeDialog != null) {
             activeDialog.dismiss();
             activeDialog = null;
@@ -267,17 +279,7 @@ public final class SettingsActivity extends Activity {
                     }
                 });
         if (updaterEnabled) {
-            Updater.Release avail = latestAvailable;
-            boolean hasNew = avail != null && Updater.compareVersions(avail.version, version()) > 0;
-            String initText = hasNew ? Lang.s(R.string.update_available_short, avail.version) : "v" + version();
-            int initColor = hasNew ? Ui.ACCENT : Ui.TEXT2;
-            updateView = action(devCard, Lang.s(R.string.check_updates), initText, initColor, true, null);
-            ((View) updateView.getParent()).setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    checkForUpdates();
-                }
-            });
+            buildUpdateRow(devCard);
         }
 
         // Data
@@ -652,10 +654,117 @@ public final class SettingsActivity extends Activity {
         activeDialog = builder.show();
     }
 
-    private void setUpdateStatus(String text, int color) {
-        if (updateView != null && !isFinishing() && !isDestroyed()) {
-            updateView.setText(text);
-            updateView.setTextColor(color);
+    private void buildUpdateRow(LinearLayout card) {
+        LinearLayout row = Ui.horizontal(this);
+        row.setMinimumHeight(Ui.dp(this, 44));
+        int hPad = Ui.dp(this, 14);
+        row.setPadding(hPad, Ui.dp(this, 4), hPad, Ui.dp(this, 4));
+        Ui.pressable(row, 14);
+
+        // Circular emerald icon badge
+        int badgeSz = Ui.dp(this, 26);
+        FrameLayout badge = new FrameLayout(this);
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setShape(GradientDrawable.OVAL);
+        badgeBg.setColor(0xFF10261D);
+        badgeBg.setStroke(Math.max(1, Ui.dp(this, 1)), 0xFF1F4F3B);
+        badge.setBackground(badgeBg);
+
+        updateIcon = new ImageView(this);
+        updateIcon.setImageResource(R.drawable.ic_update);
+        int icoSz = Ui.dp(this, 14);
+        badge.addView(updateIcon, new FrameLayout.LayoutParams(icoSz, icoSz, Gravity.CENTER));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(badgeSz, badgeSz);
+        blp.setMarginEnd(Ui.dp(this, 10));
+        row.addView(badge, blp);
+
+        TextView title = Ui.text(this, Lang.s(R.string.check_updates), 14, Ui.TEXT, Ui.MEDIUM);
+        row.addView(title, Ui.weight(1f));
+
+        updatePill = Ui.text(this, "", 12, Ui.ACCENT, Ui.MEDIUM);
+        updatePill.setGravity(Gravity.CENTER);
+        updatePill.setPadding(Ui.dp(this, 12), Ui.dp(this, 5), Ui.dp(this, 12), Ui.dp(this, 5));
+        row.addView(updatePill, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                checkForUpdates();
+            }
+        });
+        card.addView(row, Ui.matchWrap());
+
+        Updater.Release avail = latestAvailable;
+        if (avail != null && Updater.compareVersions(avail.version, version()) > 0) {
+            setUpdateState(UPDATE_STATE_AVAILABLE, "↓ v" + avail.version);
+        } else {
+            setUpdateState(UPDATE_STATE_IDLE, Lang.s(R.string.check_btn));
+        }
+    }
+
+    private void setUpdateState(int state, String label) {
+        if (updatePill == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        updatePill.setText(label);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(Ui.dp(this, 14));
+        int strokeW = Math.max(1, Ui.dp(this, 1));
+        switch (state) {
+            case UPDATE_STATE_AVAILABLE:
+                bg.setColor(Ui.ACCENT);
+                updatePill.setTextColor(0xFF050B08);
+                updatePill.setTypeface(Ui.MEDIUM);
+                stopUpdateSpinner();
+                break;
+            case UPDATE_STATE_BUSY:
+                bg.setColor(0xFF161A20);
+                bg.setStroke(strokeW, 0xFF2A313D);
+                updatePill.setTextColor(Ui.TEXT2);
+                updatePill.setTypeface(Ui.REGULAR);
+                startUpdateSpinner();
+                break;
+            case UPDATE_STATE_UP_TO_DATE:
+                bg.setColor(0xFF0D2119);
+                bg.setStroke(strokeW, 0xFF266B4F);
+                updatePill.setTextColor(Ui.ACCENT);
+                updatePill.setTypeface(Ui.MEDIUM);
+                stopUpdateSpinner();
+                break;
+            default:
+                bg.setColor(0xFF10261D);
+                bg.setStroke(strokeW, 0xFF266B4F);
+                updatePill.setTextColor(Ui.ACCENT);
+                updatePill.setTypeface(Ui.MEDIUM);
+                stopUpdateSpinner();
+                break;
+        }
+        updatePill.setBackground(bg);
+    }
+
+    private void startUpdateSpinner() {
+        if (updateIcon == null) {
+            return;
+        }
+        if (updateSpinner == null) {
+            updateSpinner = ObjectAnimator.ofFloat(updateIcon, "rotation", 0f, 360f);
+            updateSpinner.setDuration(900);
+            updateSpinner.setRepeatCount(ObjectAnimator.INFINITE);
+            updateSpinner.setInterpolator(new LinearInterpolator());
+        }
+        if (!updateSpinner.isRunning()) {
+            updateSpinner.start();
+        }
+    }
+
+    private void stopUpdateSpinner() {
+        if (updateSpinner != null) {
+            updateSpinner.cancel();
+            updateSpinner = null;
+        }
+        if (updateIcon != null) {
+            updateIcon.setRotation(0f);
         }
     }
 
@@ -672,7 +781,7 @@ public final class SettingsActivity extends Activity {
         if (!UPDATING.compareAndSet(false, true)) {
             return;
         }
-        setUpdateStatus(Lang.s(R.string.checking_updates), Ui.TEXT2);
+        setUpdateState(UPDATE_STATE_BUSY, Lang.s(R.string.checking_updates));
         runUpdateCheck(getApplicationContext(), new WeakReference<>(this), current);
     }
 
@@ -699,7 +808,7 @@ public final class SettingsActivity extends Activity {
                         SettingsActivity act = ref.get();
                         if (err || rel == null) {
                             if (act != null) {
-                                act.setUpdateStatus("v" + currentVersion, Ui.TEXT2);
+                                act.setUpdateState(UPDATE_STATE_IDLE, Lang.s(R.string.check_btn));
                             }
                             Toast.makeText(app, Lang.s(R.string.update_check_failed), Toast.LENGTH_SHORT).show();
                             return;
@@ -707,13 +816,13 @@ public final class SettingsActivity extends Activity {
                         if (Updater.compareVersions(rel.version, currentVersion) > 0) {
                             latestAvailable = rel;
                             if (act != null && !act.isFinishing() && !act.isDestroyed()) {
-                                act.setUpdateStatus(Lang.s(R.string.update_available_short, rel.version), Ui.ACCENT);
+                                act.setUpdateState(UPDATE_STATE_AVAILABLE, "↓ v" + rel.version);
                                 act.showUpdateDialog(rel);
                             }
                         } else {
                             latestAvailable = null;
                             if (act != null) {
-                                act.setUpdateStatus(Lang.s(R.string.up_to_date), Ui.ACCENT);
+                                act.setUpdateState(UPDATE_STATE_UP_TO_DATE, "✓ " + Lang.s(R.string.up_to_date));
                             }
                             Toast.makeText(app, Lang.s(R.string.up_to_date), Toast.LENGTH_SHORT).show();
                         }
@@ -762,7 +871,7 @@ public final class SettingsActivity extends Activity {
         if (!UPDATING.compareAndSet(false, true)) {
             return;
         }
-        setUpdateStatus(Lang.s(R.string.updating), Ui.ACCENT);
+        setUpdateState(UPDATE_STATE_BUSY, Lang.s(R.string.updating));
         runUpdateDownload(getApplicationContext(), new WeakReference<>(this), rel, version());
     }
 
@@ -787,7 +896,7 @@ public final class SettingsActivity extends Activity {
                     public void run() {
                         SettingsActivity act = ref.get();
                         if (act != null) {
-                            act.setUpdateStatus(Lang.s(R.string.update_available_short, rel.version), Ui.ACCENT);
+                            act.setUpdateState(UPDATE_STATE_AVAILABLE, "↓ v" + rel.version);
                         }
                         if (!done) {
                             Toast.makeText(app, Lang.s(R.string.update_failed), Toast.LENGTH_LONG).show();
