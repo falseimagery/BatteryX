@@ -167,6 +167,7 @@ BatteryX builds directly with the Android SDK command-line tools via [build.ps1]
 
 ### Build & Run Tests
 
+**Windows (signed release + tests):**
 ```powershell
 # Compile resources & Java, run all JUnit + simulation tests, dex, align, and sign BatteryX.apk
 powershell -ExecutionPolicy Bypass -File .\build.ps1
@@ -174,6 +175,12 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 # Optional flags:
 #   -Debuggable   Build a debuggable BatteryX-debug.apk
 #   -SkipTests    Skip running the desktop JUnit suite
+```
+
+**Linux / F-Droid (unsigned release APK):**
+```bash
+ANDROID_HOME=/path/to/android-sdk bash ./build.sh
+# Outputs zipaligned unsigned BatteryX-unsigned.apk
 ```
 
 ### Project Layout
@@ -203,6 +210,7 @@ app/src/main/
 app/src/test/java/com/batteryx/
   *Test.java                Unit tests and multi-session Monte Carlo accuracy simulations
 build.ps1                   Zero-Gradle Windows PowerShell build & test pipeline
+build.sh                    Zero-Gradle Linux / F-Droid unsigned APK build script
 ```
 
 ---

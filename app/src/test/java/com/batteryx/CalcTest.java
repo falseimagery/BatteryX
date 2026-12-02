@@ -520,4 +520,12 @@ public class CalcTest {
         int[] deci2 = {300, 300, 400, 400};
         assertEquals(38.0, Calc.chargingTempAvg(ts2, deci2, 4, 10 * MIN), 1e-9);
     }
+
+    @Test
+    public void wattsConvertsMilliampsAndMillivoltsToWatts() {
+        assertEquals(-0.72333, Calc.watts(-171.0, 4230), 1e-5);
+        assertEquals(26.70122, Calc.watts(6041.0, 4420), 1e-5);
+        assertTrue(Double.isNaN(Calc.watts(Double.NaN, 4200)));
+        assertTrue(Double.isNaN(Calc.watts(500.0, 0)));
+    }
 }

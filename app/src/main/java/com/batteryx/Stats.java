@@ -287,9 +287,7 @@ final class Stats {
         s.designMah = l.designMah;
         s.detectedDesignMah = l.detectedDesignMah;
         s.liveMa = e.liveMa();
-        if (!Double.isNaN(s.liveMa) && l.voltageMv > 0) {
-            s.liveWatts = s.liveMa * l.voltageMv / 1000.0;
-        }
+        s.liveWatts = Calc.watts(s.liveMa, l.voltageMv);
 
         gauge(s, e, l, ccNow);
         // If gauge trust just changed on this compute pass, rebuild cache once with the matching trust flag.

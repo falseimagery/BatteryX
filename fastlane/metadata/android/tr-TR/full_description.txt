@@ -1,0 +1,12 @@
+BatteryX, doğrudan donanım ölçümleri ve şeffaf istatistikler üzerine kurulu, hafif ve tamamen çevrimdışı bir Android pil analizi uygulamasıdır. Reklam, izleyici, üçüncü parti kütüphane ve internet izni içermez.
+
+Özellikler:
+- Klasik Mod: Kaydırma gerektirmeyen, tek ekranlık saf AMOLED siyah arayüz. Herhangi bir satıra dokunarak hesaplamanın ayrıntılarını görebilirsiniz.
+- Detaylı Mod: Dokunarak incelenebilen etkileşimli grafikler ve açılır kartlarla 4 sekmeli kontrol paneli (Genel, Sağlık, Şarjlar, Sıcaklık).
+- Ekran süresi ve deneysel güven: Ölçülen akımdan (veya % düşüşünden) kesintisiz ekran süresini hesaplar ve geçmiş tahminleri gerçek kullanımınızla karşılaştırarak güven oranı sunar.
+- Pil sağlığı ve ±%2 güven: Kesintisiz şarj aralıklarından kapasite ölçer, gece duraklamalarını (Uyarlanabilir Şarj vb.) otomatik ayırır, aykırı değerleri eler ve deşarj ölçümleriyle çapraz kontrol yapar.
+- Sıfır bekleme yükü: İşlemci uyanık kilidini yalnızca şarj ölçerken kullanır; pildeyken telefon normal şekilde derin uykuya geçer.
+- Şarj ve sıcaklık analizi: Canlı ve geçmiş şarj eğrileri, %100'e ulaşma süresi, 30 günlük ortalama 0→100 süresi ve 24S/7G/30G sıcaklık zaman çizelgesi.
+- Otomatik akım sensörü kalibrasyonu: Farklı cihazlarda µA/mA ölçeğini ve işaret yönünü kendiliğinden algılar.
+- Tam veri dışa aktarımı: summary.json ve 6 ham CSV dosyası içeren tek dokunuşla ZIP dışa aktarımı.
+- İngilizce ve Türkçe dil desteği (°C / °F).

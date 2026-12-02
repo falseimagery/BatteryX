@@ -1,0 +1,12 @@
+BatteryX is a lightweight, 100% offline Android battery analytics app built around direct hardware measurements and transparent statistics. It has zero ads, zero telemetry, zero third-party runtime libraries, and does not request internet access.
+
+Features:
+- Classic Mode: Glanceable single-screen AMOLED-black layout with zero scrolling. Tap any row to see the exact numbers behind each metric.
+- Detailed Mode: 4-tab dashboard (Overview, Health, Charges, Thermal) with interactive touch-scrubbable graphs and collapsible diagnostic cards.
+- Screen-on time & empirical confidence: Calculates pure continuous SoT from measured current (or % drop) and replays past predictions against your real usage to show an honest confidence score.
+- Battery health & ±2% confidence: Measures edge-to-edge charging capacity, splits overnight pauses (such as Adaptive Charging) automatically, filters outliers, and cross-checks charge capacity against independent discharge measurements.
+- Zero standby drain penalty: Holds a CPU wake lock only while actively measuring a charge session; unplugged standby lets the phone enter deep sleep normally.
+- Charging & thermal analytics: Live and historical charge curves, exact Time to 100% and 30-day average estimated 0% to 100% time, plus 24H/7D/30D thermal timelines and zone breakdowns.
+- Self-calibrating current sensor: Auto-detects µA vs. mA scale and normal vs. inverted polarity across OEMs.
+- Complete data export: One-tap ZIP export containing summary.json and 6 raw CSV tables.
+- Bilingual: Full English and Turkish localization (°C / °F).

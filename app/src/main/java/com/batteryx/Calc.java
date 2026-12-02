@@ -846,4 +846,12 @@ final class Calc {
         double effectiveMah = (ccPct + cvPct * cvFactor) * perPctMah;
         return Math.round(effectiveMah / chargeMa * HOUR_MS);
     }
+
+    /** Instantaneous battery power in Watts from current (mA, signed) and pack voltage (mV); NaN if unavailable. */
+    static double watts(double ma, int voltageMv) {
+        if (Double.isNaN(ma) || voltageMv <= 0) {
+            return Double.NaN;
+        }
+        return ma * voltageMv / 1_000_000.0;
+    }
 }
