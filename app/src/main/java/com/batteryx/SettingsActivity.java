@@ -1,6 +1,7 @@
 package com.batteryx;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -43,12 +44,14 @@ public final class SettingsActivity extends Activity {
         void onToggle(boolean on);
     }
 
+    private static final AtomicBoolean EXPORTING = new AtomicBoolean(false);
+
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final AtomicBoolean exporting = new AtomicBoolean(false);
     private Engine engine;
     private Settings st;
     private LinearLayout content;
     private TextView sensorView;
+    private AlertDialog activeDialog;
     private boolean shownUnrestricted;
 
     private final Runnable refreshSensor = new Runnable() {
@@ -94,6 +97,16 @@ public final class SettingsActivity extends Activity {
     protected void onPause() {
         ui.removeCallbacks(refreshSensor);
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (activeDialog != null) {
+            activeDialog.dismiss();
+            activeDialog = null;
+        }
+        ui.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 
     private void build() {
@@ -465,7 +478,7 @@ public final class SettingsActivity extends Activity {
         }
         wrap.addView(input, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        Ui.dialog(this)
+        showDialog(Ui.dialog(this)
                 .setTitle(Lang.s(R.string.design_dialog_title))
                 .setView(wrap)
                 .setPositiveButton(Lang.s(R.string.save), new DialogInterface.OnClickListener() {
@@ -494,12 +507,11 @@ public final class SettingsActivity extends Activity {
                         }
                     }
                 })
-                .setNegativeButton(Lang.s(R.string.cancel), null)
-                .show();
+                .setNegativeButton(Lang.s(R.string.cancel), null));
     }
 
     private void confirmRecalibrate(final TextView value) {
-        Ui.dialog(this)
+        showDialog(Ui.dialog(this)
                 .setTitle(Lang.s(R.string.recalibrate_title))
                 .setPositiveButton(Lang.s(R.string.recalibrate), new DialogInterface.OnClickListener() {
                     @Override
@@ -508,8 +520,7 @@ public final class SettingsActivity extends Activity {
                         value.setText(engine.currentCalibration());
                     }
                 })
-                .setNegativeButton(Lang.s(R.string.cancel), null)
-                .show();
+                .setNegativeButton(Lang.s(R.string.cancel), null));
     }
 
     private boolean ignoringBatteryOptimizations() {
@@ -526,7 +537,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void startExport() {
-        if (exporting.get()) {
+        if (EXPORTING.get()) {
             return;
         }
         Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -546,13 +557,15 @@ public final class SettingsActivity extends Activity {
         if (requestCode != REQ_EXPORT || resultCode != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
-        if (!exporting.compareAndSet(false, true)) {
+        if (!EXPORTING.compareAndSet(false, true)) {
             return;
         }
-        final Uri uri = data.getData();
-        final Context app = getApplicationContext();
-        final Handler main = new Handler(Looper.getMainLooper());
         Toast.makeText(this, Lang.s(R.string.exporting), Toast.LENGTH_SHORT).show();
+        runExport(getApplicationContext(), engine, data.getData());
+    }
+
+    private static void runExport(final Context app, final Engine engine, final Uri uri) {
+        final Handler main = new Handler(Looper.getMainLooper());
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -566,7 +579,7 @@ public final class SettingsActivity extends Activity {
                 } catch (Exception e) {
                     ok = false;
                 } finally {
-                    exporting.set(false);
+                    EXPORTING.set(false);
                 }
                 final boolean done = ok;
                 main.post(new Runnable() {
@@ -589,7 +602,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void confirmErase() {
-        Ui.dialog(this)
+        showDialog(Ui.dialog(this)
                 .setTitle(Lang.s(R.string.erase_title))
                 .setMessage(Lang.s(R.string.erase_message))
                 .setPositiveButton(Lang.s(R.string.erase), new DialogInterface.OnClickListener() {
@@ -601,8 +614,14 @@ public final class SettingsActivity extends Activity {
                         recreate();
                     }
                 })
-                .setNegativeButton(Lang.s(R.string.cancel), null)
-                .show();
+                .setNegativeButton(Lang.s(R.string.cancel), null));
+    }
+
+    private void showDialog(AlertDialog.Builder builder) {
+        if (activeDialog != null) {
+            activeDialog.dismiss();
+        }
+        activeDialog = builder.show();
     }
 
     private String version() {

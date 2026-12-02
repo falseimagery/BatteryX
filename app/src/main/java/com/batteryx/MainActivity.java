@@ -1,6 +1,7 @@
 package com.batteryx;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.GradientDrawable;
@@ -74,6 +75,7 @@ public final class MainActivity extends Activity {
     private TextView tempMax;
     private TextView tempAvg;
     private TextView tempNow;
+    private AlertDialog activeDialog;
 
     private final Runnable refresh = new Runnable() {
         @Override
@@ -120,11 +122,18 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         generation++;
         ui.removeCallbacks(refresh);
+        background.removeCallbacksAndMessages(null);
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        if (activeDialog != null) {
+            activeDialog.dismiss();
+            activeDialog = null;
+        }
+        ui.removeCallbacksAndMessages(null);
+        background.removeCallbacksAndMessages(null);
         worker.quitSafely();
         super.onDestroy();
     }
@@ -553,12 +562,16 @@ public final class MainActivity extends Activity {
                 break;
             case DETAIL_TEMP:
                 title = Lang.s(R.string.sec_temperature);
-                body = Lang.s(R.string.detail_temp_body);
+                body = Lang.s(R.string.detail_temp_body,
+                        st.fahrenheit() ? Fmt.num(1.8, 1) + "°F" : "1°C");
                 break;
             default:
                 return;
         }
-        Ui.dialog(this)
+        if (activeDialog != null) {
+            activeDialog.dismiss();
+        }
+        activeDialog = Ui.dialog(this)
                 .setTitle(title)
                 .setMessage(body)
                 .setPositiveButton(Lang.s(R.string.ok), null)

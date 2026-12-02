@@ -528,4 +528,16 @@ public class CalcTest {
         assertTrue(Double.isNaN(Calc.watts(Double.NaN, 4200)));
         assertTrue(Double.isNaN(Calc.watts(500.0, 0)));
     }
+
+    @Test
+    public void secondCrossCheckWidensCrossExcess() {
+        Calc.Health h = Calc.health(new double[]{4500, 4500, 4500, 4500},
+                new double[]{60, 60, 60, 60}, 4500, 2.0, 4500, 0.01, 2000, 300);
+        assertEquals(0.0, h.crossExcess, 1e-9);
+        // Second independent sensor (e.g. trusted fuel gauge) disagrees sharply (3900 vs 4500 mAh).
+        Calc.applySecondCrossCheck(h, 3900, 0.01, 4500, 2.0);
+        assertTrue("crossExcess should reflect second sensor disagreement, was " + h.crossExcess,
+                h.crossExcess > 0.10);
+        assertEquals(h.methodBias, h.crossExcess, 1e-9);
+    }
 }

@@ -217,7 +217,18 @@ final class ChargeMeter {
             if (lastEdge > curFrom) {
                 int span = lastEdge - curFrom;
                 int bestSpan = edgeFrom >= 0 && edgeTo > edgeFrom ? edgeTo - edgeFrom : -1;
-                if (span > bestSpan) {
+                boolean promote;
+                if (bestSpan < 0 || edgeFrom == curFrom) {
+                    promote = span > bestSpan;
+                } else {
+                    long candActive = lastEdgeActiveMs - curFromActiveMs;
+                    long candCovered = lastEdgeCoveredMs - curFromCoveredMs;
+                    boolean candValid = candActive > 0
+                            && (candCovered / (double) candActive) >= Calc.MIN_COVERAGE;
+                    boolean bestValid = edgeCoverage() >= Calc.MIN_COVERAGE;
+                    promote = (candValid && !bestValid) || (candValid == bestValid && span > bestSpan);
+                }
+                if (promote) {
                     edgeFrom = curFrom;
                     edgeFromMas = curFromMas;
                     edgeFromActiveMs = curFromActiveMs;

@@ -71,4 +71,19 @@ public class FmtTest {
         Lang.useForTests(Lang.TR);
         assertEquals("+24,8 W", Fmt.signedWatts(24.8));
     }
+
+    @Test
+    public void nonFiniteValuesAndNegativeTurkishPctFormatCleanly() {
+        Lang.useForTests(Lang.EN);
+        assertEquals("—", Fmt.pct(Double.NaN, 0));
+        assertEquals("—", Fmt.pct(Double.POSITIVE_INFINITY, 1));
+        assertEquals("—", Fmt.pctPerHour(Double.POSITIVE_INFINITY, 1));
+        assertEquals("—", Fmt.mah(Double.NaN));
+        assertEquals("—", Fmt.ma(Double.NEGATIVE_INFINITY));
+        assertEquals("—", Fmt.confidence(Double.NaN));
+        assertEquals("—", Fmt.confidence(Double.POSITIVE_INFINITY));
+        Lang.useForTests(Lang.TR);
+        assertEquals("-%5", Fmt.pct(-5.0, 0));
+        assertEquals("—", Fmt.pct(Double.NaN, 0));
+    }
 }

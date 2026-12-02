@@ -51,13 +51,13 @@
     <string name="detail_health_learning">Waiting for a clean charge of at least %1$s with ≥98%% measurement coverage.</string>
     <string name="detail_health_dual_cell">\n\nDual-cell (2S) pack detected (%1$s V). If health reads near half, set your cell capacity in Settings.</string>
     <string name="detail_health_conf_body">Random error: ±%1$s pts (%2$d charges).\nSystematic error: ±%3$s pts (1%% sensor gain + discharge cross-check).\nCharge vs. discharge difference: %4$s.</string>
-    <string name="detail_health_conf_waiting">Confidence appears once both a valid charge and enough measured discharge (≥10%%) exist to cross-check the sensor.</string>
+    <string name="detail_health_conf_waiting" formatted="false">Confidence appears once both a valid charge and enough measured discharge (≥10%) exist to cross-check the sensor.</string>
     <string name="detail_cycles_hw">Reported by Android battery service (%1$d full cycles).\nBatteryX tracked %2$s cycles since install (%3$s/day).</string>
     <string name="detail_cycles_app">BatteryX has tracked %1$s full charge cycles since install (%2$s/day).</string>
     <string name="detail_to80_trend">Projected from your measured health trend (%1$d charges over %2$s, %3$s pts/yr).</string>
     <string name="detail_to80_rated">Projected at rated pace (%1$d cycles to 80%% + 2.5%%/yr calendar ageing) at %2$s cycles/day. Switches to measured wear automatically once clear.</string>
     <string name="detail_to80_waiting">Needs measured battery health and at least 1 day of usage history.</string>
-    <string name="detail_temp_body">Time-weighted average since midnight (00:00).\nLogged every minute and on ≥1°C changes.</string>
+    <string name="detail_temp_body">Time-weighted average since midnight (00:00).\nLogged every minute and on ≥%1$s changes.</string>
     <string name="src_discharge">measured discharge</string>
     <string name="src_health">measured health</string>
     <string name="src_gauge">fuel gauge</string>
@@ -204,7 +204,7 @@
     <string name="dm_dual_cell">2S dual-cell</string>
     <string name="dm_trend_basis">Measured trend</string>
     <string name="dm_rated_basis">Rated pace</string>
-    <string name="dm_cadence_val">1 min + ≥1°C step</string>
+    <string name="dm_cadence_val">1 min + ≥%1$s step</string>
     <string name="dm_optimal">optimal</string>
     <string name="dm_valid">Valid</string>
     <string name="dm_outlier">Outlier</string>
@@ -215,6 +215,7 @@
     <string name="dm_pts">±%1$s pts</string>
     <string name="dm_pts_yr">%1$s pts/yr</string>
     <string name="dm_pts_per_c">%1$s pts/°C</string>
+    <string name="dm_pts_per_f">%1$s pts/°F</string>
     <string name="dm_per_day">%1$s/d</string>
     <string name="dm_level_pct" formatted="false">Level %</string>
     <string name="dm_legend_sot">SoT</string>

@@ -1,0 +1,4 @@
+- Fixed charging pause/stall recovery deadlock, post-termination current integration, plug-in level-drop crediting, and short restart-gap edge coverage accounting.
+- Fixed MonitorService foreground startup ordering on Android 12-15.
+- Fixed health cross-check uncertainty propagation, Detailed Mode outlier windowing, live Today SoT bar, DST thermal buckets, and graph scrub/axis glitches.
+- Fixed literal %% dialog string, Turkish %2 label, °F temp coefficient, and dialog/export leaks.

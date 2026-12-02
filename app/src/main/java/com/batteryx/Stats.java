@@ -151,25 +151,27 @@ final class Stats {
         final long builtAt;
         final int level;
         final boolean fromPct;
+        final double minY;
         final double horizon;
         final double conversionSd;
         final SotBacktest.Result result;
 
-        BacktestCache(int revision, long cacheKey, long builtAt, int level, boolean fromPct, double horizon,
-                      double conversionSd, SotBacktest.Result result) {
+        BacktestCache(int revision, long cacheKey, long builtAt, int level, boolean fromPct, double minY,
+                      double horizon, double conversionSd, SotBacktest.Result result) {
             this.revision = revision;
             this.cacheKey = cacheKey;
             this.builtAt = builtAt;
             this.level = level;
             this.fromPct = fromPct;
+            this.minY = minY;
             this.horizon = horizon;
             this.conversionSd = conversionSd;
             this.result = result;
         }
 
-        boolean matches(Cache c, int level, boolean fromPct, double horizon, double conversionSd) {
+        boolean matches(Cache c, int level, boolean fromPct, double minY, double horizon, double conversionSd) {
             return revision == c.revision && cacheKey == c.key && builtAt == c.builtAt && this.level == level
-                    && this.fromPct == fromPct
+                    && this.fromPct == fromPct && Math.abs(this.minY - minY) <= 1e-9
                     && Math.abs(this.horizon - horizon) <= Math.max(1e-6, 1e-4 * horizon)
                     && Math.abs(this.conversionSd - conversionSd) <= 1e-4;
         }
@@ -225,13 +227,13 @@ final class Stats {
                                                                      long windowMs, double minX, double minY,
                                                                      double horizon, double conversionSd) {
         BacktestCache bc = backtestCache;
-        if (bc != null && bc.matches(c, level, fromPct, horizon, conversionSd)) {
+        if (bc != null && bc.matches(c, level, fromPct, minY, horizon, conversionSd)) {
             return bc.result;
         }
         Db.OnHistory h = c.onHistory;
         SotBacktest.Result res = SotBacktest.run(h.end, fromPct ? h.wallH : h.measuredH, fromPct ? h.pct : h.mah,
                 fromMs, windowMs, minX, minY, horizon, conversionSd, SOT_TOLERANCE);
-        backtestCache = new BacktestCache(c.revision, c.key, c.builtAt, level, fromPct, horizon, conversionSd, res);
+        backtestCache = new BacktestCache(c.revision, c.key, c.builtAt, level, fromPct, minY, horizon, conversionSd, res);
         return res;
     }
 
@@ -487,7 +489,7 @@ final class Stats {
         s.onMsWindow = c.onSot.ms + (liveOn ? l.segMs : 0);
         s.onDurWindow = c.onSot.durMs + (liveOn ? l.liveDur : 0);
         s.onMahWindow = (c.onSot.mas + (liveOn ? l.segMas : 0)) / 3600.0;
-        s.onPctWindow = -(c.onSot.pct + (liveOn ? l.segPct : 0));
+        s.onPctWindow = Math.max(0, -(c.onSot.pct + (liveOn ? l.segPct : 0)));
         Calc.Sot r = Calc.sot(s.onMsWindow, s.onMahWindow, s.onDurWindow, s.onPctWindow, s.currentSupported,
                 st.sotMethod() == Settings.METHOD_PCT, s.perPctMah, s.level);
         s.drainMa = r.drainMa;

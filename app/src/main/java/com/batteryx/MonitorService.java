@@ -147,9 +147,6 @@ public final class MonitorService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        running = true;
-        engine = Engine.get(this);
-        screen = new ScreenState(this);
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         Notification placeholder = buildPlaceholder(this, nm);
         if (Build.VERSION.SDK_INT >= 34) {
@@ -157,6 +154,8 @@ public final class MonitorService extends Service {
         } else {
             startForeground(ID_ONGOING, placeholder);
         }
+        engine = Engine.get(this);
+        screen = new ScreenState(this);
         engine.logServiceStart();
 
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -181,6 +180,9 @@ public final class MonitorService extends Service {
         displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         if (displayManager != null) {
             displayManager.registerDisplayListener(displayListener, handler);
+        }
+        synchronized (wakeLockGuard) {
+            running = true;
         }
         updateWakeLock(true, engine.measuringCharge());
         handler.post(tick);

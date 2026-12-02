@@ -1,0 +1,4 @@
+- Şarj duraklama/devam kilitlenmesi, dolum sonrası akım birikimi, şarja takarken % düşüşü aktarımı ve kısa yeniden başlatma kapsamı düzeltildi.
+- Android 12-15 ön plan servisi başlatma sırası iyileştirildi.
+- Sağlık çapraz kontrolü, Detaylı Mod aykırı penceresi, canlı Bugün çubuğu, yaz saati haftalık sıcaklık grupları ve grafik hataları düzeltildi.
+- Çift %% metni, Türkçe %2 etiketi, °F katsayısı ve pencere/dışa aktarım sızıntıları giderildi.

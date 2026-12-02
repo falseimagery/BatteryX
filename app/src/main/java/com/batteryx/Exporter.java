@@ -67,7 +67,9 @@ final class Exporter {
                     + " CASE WHEN edge_covered_ms >= 0 THEN edge_covered_ms END AS edge_covered_ms,"
                     + " CASE WHEN edge_active_ms > 0 THEN edge_covered_ms * 1.0 / edge_active_ms END AS edge_coverage,"
                     + " terminated, gap,"
-                    + " CASE WHEN capacity > 0 THEN capacity END AS capacity_mah, full_detected,"
+                    + " CASE WHEN capacity > 0 AND NOT (edge_active_ms < 0 AND active_ms > 0 AND covered_ms < "
+                    + Double.toString(Calc.MIN_COVERAGE) + " * active_ms) THEN capacity END AS capacity_mah,"
+                    + " full_detected,"
                     + " COALESCE(temp_c, (SELECT AVG(deci) / 10.0 FROM charge_samples s"
                     + " WHERE s.charge_start = charges.start AND s.level < charges.end_level)) AS charging_temp_c"
                     + " FROM charges ORDER BY start, id");

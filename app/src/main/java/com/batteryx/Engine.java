@@ -136,6 +136,7 @@ final class Engine {
     boolean chGap;
     private int chPlug;
     double emaMa = Double.NaN;
+    private long emaLastElapsed = NOT_REACHED;
     /**
      * Charging terminated: smoothed current stayed below FULL_TAPER_MA for 5 min at 100%. Status Full is not
      * trusted alone: Samsung reports it as soon as the displayed level reaches 100% while still drawing ~240 mA.
@@ -253,6 +254,10 @@ final class Engine {
             openSegment(now, true);
             persist();
         } else if (!wasPlugged && nowPlugged) {
+            if (segOpen && newLevel != segLastLevel) {
+                segPct += newLevel - segLastLevel;
+                segLastLevel = newLevel;
+            }
             creditSegment(now);
             closeSegment(now);
             finishDischarge(now);
@@ -261,6 +266,13 @@ final class Engine {
         } else if (nowPlugged) {
             if (!chargeActive) {
                 startCharge(now);
+            }
+            boolean resumedCharging = newStatus == BatteryManager.BATTERY_STATUS_CHARGING
+                    && (oldStatus == BatteryManager.BATTERY_STATUS_NOT_CHARGING
+                    || oldStatus == BatteryManager.BATTERY_STATUS_DISCHARGING);
+            if (resumedCharging) {
+                emaMa = Double.NaN;
+                emaLastElapsed = NOT_REACHED;
             }
             if (newLevel != oldLevel || newStatus != oldStatus) {
                 creditCharge(now); // credit charge at exact level edge or pause/resume status transition
@@ -317,6 +329,9 @@ final class Engine {
     }
 
     synchronized void tick(long now) {
+        if (!haveBattery) {
+            return;
+        }
         logTemp();
         boolean isPlugged = plugged != 0;
         // Guard charging unit and sign votes against gaming on a weak USB charger where net battery current is
@@ -328,14 +343,26 @@ final class Engine {
         noteCalibration();
         if (isPlugged) {
             if (chargeActive) {
-                // Unit or sign still unknown: the interval stays unmeasured.
-                if (meter.integrate(now, ua, currentValid && currentReader.signKnown())) {
+                boolean usable = currentValid && currentReader.signKnown();
+                double ma = usable ? ua / 1000.0 : Double.NaN;
+                if (usable) {
+                    // Refresh emaMa before measuringCharge() so recovery from a net-drain stall or >60 s sleep
+                    // gap clears chargeStalled() and re-acquires the charging wake lock immediately.
+                    long dtEma = emaLastElapsed != NOT_REACHED ? now - emaLastElapsed : -1;
+                    if (Double.isNaN(emaMa) || dtEma <= 0 || dtEma > PowerAccumulator.MAX_GAP_MS) {
+                        emaMa = ma;
+                    } else {
+                        double alpha = 1.0 - Math.exp(-dtEma / EMA_TAU_MS);
+                        emaMa = emaMa + alpha * (ma - emaMa);
+                    }
+                    emaLastElapsed = now;
+                }
+                boolean measuring = measuringCharge();
+                // Unit/sign unknown, paused, or post-termination: the interval stays unmeasured.
+                if (meter.integrate(now, ua, usable && measuring)) {
                     addEnergy();
-                    double ma = ua / 1000.0;
                     chPeakMa = Math.max(chPeakMa, ma);
                     chPeakMw = Math.max(chPeakMw, ma * voltageMv / 1000.0);
-                    double alpha = meter.addedMs > 0 ? 1.0 - Math.exp(-meter.addedMs / EMA_TAU_MS) : 0.15;
-                    emaMa = Double.isNaN(emaMa) ? ma : emaMa + alpha * (ma - emaMa);
                     if (!chFullSeen && level >= 100) {
                         // Use smoothed emaMa so a single brief spike doesn't reset the 5-minute taper timer.
                         chTaperMs = emaMa < FULL_TAPER_MA ? chTaperMs + meter.addedMs : 0;
@@ -475,7 +502,7 @@ final class Engine {
     /** Writes one event with the battery state as it is now. */
     private void logEvent(String type, String detail) {
         long wall = System.currentTimeMillis();
-        double ma = currentValid && (plugged == 0 || currentReader.signKnown()) ? currentUa / 1000.0 : Double.NaN;
+        double ma = liveMa();
         db.insertEvent(wall, SystemClock.elapsedRealtime(), type, level, status, plugged, healthStatus, voltageMv,
                 tempReported ? Integer.valueOf(tempDeciC) : null, screenOn, ma, chargeCounterMah(), detail);
     }
@@ -583,6 +610,8 @@ final class Engine {
         settings.eraseAll();
         live.edit().clear().commit();
         currentReader.recalibrate();
+        currentValid = false;
+        currentUa = 0;
         Stats.reset();
         segOpen = false;
         disOpen = false;
@@ -620,6 +649,8 @@ final class Engine {
 
     synchronized void recalibrateCurrent() {
         currentReader.recalibrate();
+        currentValid = false;
+        currentUa = 0;
         logEvent("recalibrate", null);
     }
 
@@ -716,6 +747,7 @@ final class Engine {
         chGap = false;
         chPlug = plugged;
         emaMa = Double.NaN;
+        emaLastElapsed = NOT_REACHED;
         chFullSeen = false;
         chTaperMs = 0;
         lastCurveElapsed = -1;
@@ -759,7 +791,7 @@ final class Engine {
 
     private void storeCharge(Db.Charge ch) {
         if (ch.durMs >= 60_000 || ch.endLevel > ch.startLevel) {
-            ch.tempC = db.chargingTempAvg(ch.start, ch.endLevel);
+            ch.tempC = tempReported ? db.chargingTempAvg(ch.start, ch.endLevel) : Double.NaN;
             db.insertCharge(ch);
         } else {
             db.deleteChargeSamples(ch.start); // too short to keep, and so is its curve
@@ -950,8 +982,7 @@ final class Engine {
                 long t100 = c.optLong("t100", -1);
                 ch80Elapsed = t80 >= 0 ? now - t80 - gapMs : NOT_REACHED;
                 ch100Elapsed = t100 >= 0 ? now - t100 - gapMs : NOT_REACHED;
-                // mAh charged while BatteryX was not running is unknown: not valid for health.
-                chGap = c.optBoolean("gap", false) || gapMs > CHARGE_GAP_MS;
+                chGap = c.optBoolean("gap", false);
                 chPlug = c.optInt("plug", plugged);
                 chFullSeen = c.optBoolean("full", false);
                 meter.edgeFrom = c.optInt("edgeFrom", -1);
@@ -975,11 +1006,35 @@ final class Engine {
                 meter.resume();
                 chTaperMs = 0;
                 emaMa = Double.NaN;
-                note.append(";charge_gap=").append(chGap);
+                emaLastElapsed = NOT_REACHED;
                 if (!nowPlugged || level < chLastLevel) {
                     chargeActive = false;
                     storeCharge(buildCharge(now - gapMs, savedWall));
+                } else {
+                    if (gapMs > CHARGE_GAP_MS) {
+                        chGap = true;
+                    } else if (gapMs > 0 && !chFullSeen) {
+                        // Account short unmeasured restart gaps so edgeCoverage() reflects missed time accurately.
+                        if (!chargeStalled()) {
+                            meter.activeMs += gapMs;
+                        } else if (meter.curFrom >= 0) {
+                            meter.runPauseMs += gapMs;
+                            if (meter.runPauseMs > PowerAccumulator.MAX_GAP_MS) {
+                                meter.curFrom = -1;
+                                meter.curFromMas = 0;
+                                meter.curFromActiveMs = 0;
+                                meter.curFromCoveredMs = 0;
+                                meter.lastEdge = -1;
+                                meter.lastEdgeMas = 0;
+                                meter.lastEdgeActiveMs = 0;
+                                meter.lastEdgeCoveredMs = 0;
+                                meter.runPauseMs = 0;
+                                meter.pauseSplitPending = true;
+                            }
+                        }
+                    }
                 }
+                note.append(";charge_gap=").append(chGap);
             }
         }
         if (!dischargeKnown) {

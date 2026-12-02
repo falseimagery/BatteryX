@@ -49,13 +49,13 @@
     <string name="detail_health_learning">En az %1$s kazançlı ve ≥%%98 ölçüm kapsamlı temiz bir şarj bekleniyor.</string>
     <string name="detail_health_dual_cell">\n\nÇift hücreli (2S) pil algılandı (%1$s V). Sağlık yarıya yakın görünüyorsa Ayarlar\'dan kapasiteyi girin.</string>
     <string name="detail_health_conf_body">Rastgele hata: ±%1$s puan (%2$d şarj).\nSistematik hata: ±%3$s puan (%%1 sensör + deşarj çapraz kontrolü).\nŞarj–deşarj farkı: %4$s.</string>
-    <string name="detail_health_conf_waiting">Sensör çapraz kontrolü için hem geçerli bir şarj hem de yeterli ölçülmüş deşarj (≥%%10) gerekir.</string>
+    <string name="detail_health_conf_waiting" formatted="false">Sensör çapraz kontrolü için hem geçerli bir şarj hem de yeterli ölçülmüş deşarj (≥%10) gerekir.</string>
     <string name="detail_cycles_hw">Android pil servisinin bildirdiği toplam döngü: %1$d.\nBatteryX kurulumdan beri %2$s döngü ölçtü (günde %3$s).</string>
     <string name="detail_cycles_app">BatteryX kurulumdan beri %1$s tam şarj döngüsü ölçtü (günde %2$s).</string>
     <string name="detail_to80_trend">Ölçülen sağlık eğiliminden hesaplandı (%2$s içinde %1$d şarj, yılda %3$s puan).</string>
     <string name="detail_to80_rated">Günde %2$s döngüyle nominal hız kullanılıyor (%%80\'e %1$d döngü + yılda %%2,5 takvim yaşlanması). Ölçülen aşınma netleşince otomatik geçer.</string>
     <string name="detail_to80_waiting">Ölçülmüş pil sağlığı ve en az 1 günlük kullanım geçmişi gerekir.</string>
-    <string name="detail_temp_body">Gece yarısından (00:00) beri zaman ağırlıklı ortalama.\nHer dakika ve ≥1°C değişimde kaydedilir.</string>
+    <string name="detail_temp_body">Gece yarısından (00:00) beri zaman ağırlıklı ortalama.\nHer dakika ve ≥%1$s değişimde kaydedilir.</string>
     <string name="src_discharge">ölçülen deşarj</string>
     <string name="src_health">ölçülen sağlık</string>
     <string name="src_gauge">yakıt göstergesi</string>
@@ -132,7 +132,7 @@
     <string name="dm_kpi_sleep">Uyku</string>
     <string name="dm_kpi_health">Sağlık</string>
     <string name="dm_kpi_est_cap">Tahm. Kap</string>
-    <string name="dm_kpi_conf">Güven ±2</string>
+    <string name="dm_kpi_conf" formatted="false">Güven ±%2</string>
     <string name="dm_kpi_to80" formatted="false">%80\'e</string>
     <string name="dm_kpi_gain">Kazanç</string>
     <string name="dm_kpi_peak_w">Tepe W</string>
@@ -202,7 +202,7 @@
     <string name="dm_dual_cell">2S çift hücre</string>
     <string name="dm_trend_basis">Ölçülen eğilim</string>
     <string name="dm_rated_basis">Nominal hız</string>
-    <string name="dm_cadence_val">1 dk + ≥1°C değişim</string>
+    <string name="dm_cadence_val">1 dk + ≥%1$s değişim</string>
     <string name="dm_optimal">ideal</string>
     <string name="dm_valid">Geçerli</string>
     <string name="dm_outlier">Aykırı</string>
@@ -213,6 +213,7 @@
     <string name="dm_pts">±%1$s puan</string>
     <string name="dm_pts_yr">%1$s puan/yıl</string>
     <string name="dm_pts_per_c">%1$s puan/°C</string>
+    <string name="dm_pts_per_f">%1$s puan/°F</string>
     <string name="dm_per_day">%1$s/g</string>
     <string name="dm_level_pct" formatted="false">Seviye %</string>
     <string name="dm_legend_sot">Ekran</string>

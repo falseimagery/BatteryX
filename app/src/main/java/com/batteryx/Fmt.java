@@ -61,10 +61,18 @@ final class Fmt {
         return String.format(Lang.locale(), "%,." + decimals + "f", v);
     }
 
-    /** "80%" in English, "%80" in Turkish. */
+    /** "80%" in English, "%80" in Turkish; "—" when unknown. */
     static String pct(double v, int decimals) {
-        String n = num(v, decimals);
-        return Lang.turkish() ? "%" + n : n + "%";
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return "—";
+        }
+        if (Math.abs(v) < 0.5 * Math.pow(10, -decimals)) {
+            v = 0; // avoid "-0"
+        }
+        if (Lang.turkish()) {
+            return (v < 0 ? "-" : "") + "%" + num(Math.abs(v), decimals);
+        }
+        return num(v, decimals) + "%";
     }
 
     static String pct(int v) {
@@ -73,7 +81,7 @@ final class Fmt {
 
     /** "1.5 %/h" in English, "%1,5/sa" in Turkish; "—" when unknown. */
     static String pctPerHour(double v, int decimals) {
-        if (Double.isNaN(v)) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
             return "—";
         }
         String n = num(v, decimals);
@@ -81,11 +89,11 @@ final class Fmt {
     }
 
     static String mah(double v) {
-        return num(v, 0) + " mAh";
+        return Double.isNaN(v) || Double.isInfinite(v) ? "—" : num(v, 0) + " mAh";
     }
 
     static String ma(double v) {
-        return num(v, 0) + " mA";
+        return Double.isNaN(v) || Double.isInfinite(v) ? "—" : num(v, 0) + " mA";
     }
 
     /** Signed live current with typographic minus: "−385 mA" or "+1,850 mA". */
@@ -122,6 +130,9 @@ final class Fmt {
 
     /** "92%" confidence; at 99.5 and above it reads ">99%", because rounding to 100% would claim certainty. */
     static String confidence(double pct) {
+        if (Double.isNaN(pct) || Double.isInfinite(pct)) {
+            return "—";
+        }
         if (pct >= 99.5) {
             return ">" + pct(99);
         }

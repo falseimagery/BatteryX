@@ -103,6 +103,18 @@ final class GraphView extends View {
     private boolean scrubbing;
     private float scrubX;
     private ScrubListener scrubListener;
+    private String lastScrubText;
+    private String pendingScrubText;
+    private boolean scrubPostPending;
+    private final Runnable dispatchScrub = new Runnable() {
+        @Override
+        public void run() {
+            scrubPostPending = false;
+            if (scrubListener != null) {
+                scrubListener.onScrub(pendingScrubText);
+            }
+        }
+    };
 
     GraphView(Context context) {
         super(context);
@@ -178,7 +190,7 @@ final class GraphView extends View {
         this.healthRangeDays = healthRangeDays;
         this.chargeSeries = chargeSeries;
         this.thermal30d = thermal30d;
-        if (modeChanged && scrubbing) {
+        if ((modeChanged || cfgChanged) && scrubbing) {
             scrubbing = false;
             notifyScrub(null);
         }
@@ -391,7 +403,7 @@ final class GraphView extends View {
         }
         maxHours = Math.ceil(maxHours / 2.0) * 2.0;
 
-        float padL = dp(24), padR = dp(8), padT = dp(10), padB = dp(16);
+        float padL = Lang.turkish() ? dp(28) : dp(24), padR = dp(8), padT = dp(10), padB = dp(16);
         float plotW = w - padL - padR;
         float plotH = h - padT - padB;
         if (plotW <= 0 || plotH <= 0) {
@@ -444,7 +456,7 @@ final class GraphView extends View {
             } else {
                 hasRate[i] = false;
             }
-            if (n <= 7 || i % 2 == 0 || isToday) {
+            if (n <= 7 || (n - 1 - i) % 2 == 0) {
                 c.drawText(b.label, cx[i], h - dp(3), axisPaint);
             }
         }
@@ -532,7 +544,7 @@ final class GraphView extends View {
         minY = Math.floor((minY - 2) / 5.0) * 5.0;
         maxY = Math.ceil((maxY + 2) / 5.0) * 5.0;
         if (maxY - minY < 10) {
-            minY = Math.max(50, minY - 5);
+            minY = Math.max(0, minY - 5);
             maxY = minY + 10;
         }
 
@@ -1084,9 +1096,28 @@ final class GraphView extends View {
         c.drawCircle(x, y, dp(4.2f), strokePaint);
     }
 
+    @Override
+    protected void onDetachedFromWindow() {
+        removeCallbacks(dispatchScrub);
+        scrubPostPending = false;
+        scrubbing = false;
+        lastScrubText = null;
+        pendingScrubText = null;
+        super.onDetachedFromWindow();
+    }
+
     private void notifyScrub(String text) {
-        if (scrubListener != null) {
-            scrubListener.onScrub(text);
+        if (scrubListener == null) {
+            return;
+        }
+        if (text == null ? lastScrubText == null : text.equals(lastScrubText)) {
+            return;
+        }
+        lastScrubText = text;
+        pendingScrubText = text;
+        if (!scrubPostPending) {
+            scrubPostPending = true;
+            post(dispatchScrub);
         }
     }
 

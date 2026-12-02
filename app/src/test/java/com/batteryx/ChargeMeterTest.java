@@ -169,4 +169,55 @@ public class ChargeMeterTest {
         assertEquals(79, m.edgeTo);
         assertEquals(CAPACITY, m.capacity(DESIGN), CAPACITY * 1e-6);
     }
+
+    @Test
+    public void lowCoverageWiderRunDoesNotOverwriteValidRun() {
+        // Run 1: clean 20% -> 50% (100% coverage, 27% span) -> valid capacity.
+        ChargeMeter m = new ChargeMeter();
+        long t = 0;
+        m.start(20);
+        m.integrate(t, 2_000_000, true);
+        m.account(t, true);
+        for (int pct = 21; pct <= 50; pct++) {
+            for (int step = 0; step < 15; step++) {
+                t += 5000;
+                m.integrate(t, 2_000_000, true);
+                m.account(t, true);
+            }
+            m.credit(t);
+            m.account(t, true);
+            m.level(pct);
+        }
+        assertEquals(22, m.edgeFrom);
+        assertEquals(49, m.edgeTo);
+        assertEquals(CAPACITY, m.capacity(DESIGN), CAPACITY * 1e-6);
+
+        // Long pause splits the run (> 60 s): pause starts at t, then 5 min pass while paused.
+        m.account(t, false);
+        t += 5 * 60_000L;
+        m.account(t, false);
+        m.integrate(t, 2_000_000, true);
+        m.account(t, true);
+
+        // Run 2: wider 50% -> 90% (37% span > 27%), but with a 3-minute unmeasured gap (< 98% coverage).
+        for (int pct = 51; pct <= 90; pct++) {
+            if (pct == 70) {
+                t += 180_000L; // > MAX_GAP_MS gap inside run 2 drops coverage below 98%
+                m.integrate(t, 2_000_000, true);
+                m.account(t, true);
+            }
+            for (int step = 0; step < 15; step++) {
+                t += 5000;
+                m.integrate(t, 2_000_000, true);
+                m.account(t, true);
+            }
+            m.credit(t);
+            m.account(t, true);
+            m.level(pct);
+        }
+        // Run 1's valid estimate must remain intact instead of being destroyed by invalid Run 2.
+        assertEquals(22, m.edgeFrom);
+        assertEquals(49, m.edgeTo);
+        assertEquals(CAPACITY, m.capacity(DESIGN), CAPACITY * 1e-6);
+    }
 }

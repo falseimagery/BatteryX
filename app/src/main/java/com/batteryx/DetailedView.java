@@ -740,11 +740,10 @@ final class DetailedView {
             CharSequence r1 = pair(Fmt.num(s.cyclesTotal, 1), perDay);
             String r2 = Double.isNaN(s.trendSlopePerDay) ? "—"
                     : Lang.s(R.string.dm_pts_yr, Fmt.num(s.trendSlopePerDay * 365.0, 1));
-            String r3 = s.trendWithTemperature && !Double.isNaN(s.trendPerDegree)
-                    ? Lang.s(R.string.dm_pts_per_c, Fmt.num(s.trendPerDegree, 2)) : "—";
+            String r3 = formatTempCoeff(s, f);
             String r4 = s.daysTo80 >= 0
                     ? Lang.s(s.wearFromTrend ? R.string.dm_trend_basis : R.string.dm_rated_basis) : "—";
-            String key = "hl2|" + r0 + "|" + r1 + "|" + r2 + "|" + r3 + "|" + r4;
+            String key = "hl2|" + f + "|" + r0 + "|" + r1 + "|" + r2 + "|" + r3 + "|" + r4;
             if (!key.equals(accBodyKey[2])) {
                 accBodyKey[2] = key;
                 accBody[2].removeAllViews();
@@ -1020,8 +1019,7 @@ final class DetailedView {
             CharSequence r2 = Double.isNaN(d.avgOffTempC) ? "—"
                     : pair(Fmt.temp(d.avgOffTempC, f),
                     Double.isNaN(d.minOffTempC) ? "" : minPre + Fmt.temp(d.minOffTempC, f));
-            String r3 = s.trendWithTemperature && !Double.isNaN(s.trendPerDegree)
-                    ? Lang.s(R.string.dm_pts_per_c, Fmt.num(s.trendPerDegree, 2)) : "—";
+            String r3 = formatTempCoeff(s, f);
             String key = "th1|" + f + "|" + r0 + "|" + r1 + "|" + r2 + "|" + r3;
             if (!key.equals(accBodyKey[1])) {
                 accBodyKey[1] = key;
@@ -1042,7 +1040,7 @@ final class DetailedView {
                     Fmt.pct(d.over40Ms30d * 100.0 / d.totalTempMs30d, 1)) : "—";
             CharSequence r1 = d.totalTempMs30d > 0 ? pair(Fmt.duration(d.over43Ms30d),
                     Fmt.pct(d.over43Ms30d * 100.0 / d.totalTempMs30d, 1)) : "—";
-            String r2 = Lang.s(R.string.dm_cadence_val);
+            String r2 = Lang.s(R.string.dm_cadence_val, f ? Fmt.num(1.8, 1) + "°F" : "1°C");
             String r3 = Fmt.duration(d.todaySpanMs);
             String key = "th2|" + f + "|" + r0 + "|" + r1 + "|" + r2 + "|" + r3;
             if (!key.equals(accBodyKey[2])) {
@@ -1315,6 +1313,14 @@ final class DetailedView {
             return primary;
         }
         return pair(primary, Fmt.ma(ma));
+    }
+
+    private static String formatTempCoeff(Snapshot s, boolean f) {
+        if (!s.trendWithTemperature || Double.isNaN(s.trendPerDegree)) {
+            return "—";
+        }
+        return f ? Lang.s(R.string.dm_pts_per_f, Fmt.num(s.trendPerDegree / 1.8, 2))
+                : Lang.s(R.string.dm_pts_per_c, Fmt.num(s.trendPerDegree, 2));
     }
 
     private static CharSequence pair(String primary, String secondary) {

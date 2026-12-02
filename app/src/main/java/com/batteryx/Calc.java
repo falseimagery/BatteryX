@@ -407,6 +407,9 @@ final class Calc {
         double diff = (h.capacityMah - secondCrossMah) / h.capacityMah;
         double chance = h.randomRelSe * h.randomRelSe + secondCrossRelSd * secondCrossRelSd;
         double excess = Math.sqrt(Math.max(0, diff * diff - chance));
+        if (Double.isNaN(h.crossExcess) || excess > h.crossExcess) {
+            h.crossExcess = excess;
+        }
         double prevShift = Double.isNaN(h.methodShift) ? 0 : h.methodShift;
         boolean widenBias = Double.isNaN(h.methodBias) || excess > h.methodBias;
         boolean widenShift = excess > prevShift;
