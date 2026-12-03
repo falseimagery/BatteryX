@@ -11,7 +11,7 @@ import java.util.Date;
 import java.util.List;
 
 /**
- * Aggregated history series and summary telemetry backing Detailed Mode's graphs and collapsible cards.
+ * Aggregated history series and summary telemetry backing the dashboard's graphs and collapsible cards.
  * Cached off-thread by {@link Db#REVISION} and 60-second time buckets so 2-second live UI refreshes incur zero
  * redundant SQLite queries.
  */
@@ -121,11 +121,15 @@ final class DetailedData {
     private static CurveCache curveCache;
     private static CurveCache liveCurveCache;
 
-    // Closed-segment totals for "Today" so live open screen-on segments can be merged without mutating baseCache.
+    // Closed-segment totals for Today and Yesterday so live open segments (even across midnight) merge cleanly.
     private long todayClosedOnMs;
     private long todayClosedMeasuredMs;
     private double todayClosedOnMah;
     private double todayClosedOnPct;
+    private long yestClosedOnMs;
+    private long yestClosedMeasuredMs;
+    private double yestClosedOnMah;
+    private double yestClosedOnPct;
 
     static synchronized void reset() {
         baseCache = null;
@@ -134,71 +138,110 @@ final class DetailedData {
     }
 
     static DetailedData compute(Engine engine, Snapshot snap, long requestedChargeStart) {
-        long now = System.currentTimeMillis();
-        long todayStart = startOfDay(now);
         Settings st = engine.settings;
-        int rev = Db.REVISION.get();
         long perPctKey = Double.isNaN(snap.perPctMah) ? 0L : Math.round(snap.perPctMah * 100.0);
         long offsetKey = Double.isNaN(snap.healthOffsetCorrection) ? 0L
                 : Math.round(snap.healthOffsetCorrection * 10_000.0);
-        long key = ((long) st.minChargePct() << 48)
-                ^ ((long) st.healthWindowDays() << 38)
-                ^ ((long) st.sotWindowDays() << 28)
-                ^ ((long) snap.designMah << 8)
-                ^ (perPctKey * 31L)
-                ^ (offsetKey * 131L)
-                ^ (todayStart * 17L)
-                ^ ((long) st.sotMethod() << 3)
-                ^ (snap.currentSupported ? 2L : 0L)
-                ^ (Lang.turkish() ? 1L : 0L);
 
-        DetailedData base = getOrBuildBase(engine.db, st, snap, now, todayStart, rev, key);
-        DetailedData out = base.shallowCopy();
-        out.nowWall = now;
-        out.liveChargeCounterMah = engine.chargeCounterMah();
-        out.sensorCalibration = engine.currentCalibration();
-
-        // Snapshot any active in-progress charge session AND open screen-on segment for live UI accuracy
-        boolean activeCharge;
-        long activeStart;
+        long now = 0;
+        long todayStart = 0;
+        DetailedData base = null;
+        boolean activeCharge = false;
+        long activeStart = 0;
         Db.Charge liveCharge = null;
         boolean liveSegOn = false;
         long liveSegDur = 0;
         long liveSegMs = 0;
         double liveSegMah = 0;
         double liveSegPct = 0;
-        synchronized (engine) {
-            long nowElapsed = SystemClock.elapsedRealtime();
-            activeCharge = engine.chargeActive;
-            activeStart = engine.chStartWall;
-            if (activeCharge && activeStart > 0) {
-                long durMs = Math.max(0, nowElapsed - engine.chStartElapsed);
-                if (durMs >= 60_000L || engine.chLastLevel > engine.chStartLevel) {
-                    liveCharge = buildLiveCharge(engine, now, nowElapsed);
+
+        // Capture live engine state and DB aggregates against the same Db.REVISION (mirroring Stats.compute)
+        // so a segment or charge closing mid-read is neither double-counted nor dropped.
+        for (int attempt = 0; attempt < 3; attempt++) {
+            int rev;
+            synchronized (engine) {
+                rev = Db.REVISION.get();
+                now = System.currentTimeMillis();
+                todayStart = startOfDay(now);
+                long nowElapsed = SystemClock.elapsedRealtime();
+                activeCharge = engine.chargeActive;
+                activeStart = engine.chStartWall;
+                liveCharge = null;
+                if (activeCharge && activeStart > 0) {
+                    long durMs = Math.max(0, nowElapsed - engine.chStartElapsed);
+                    if (durMs >= 60_000L || engine.chLastLevel > engine.chStartLevel) {
+                        liveCharge = buildLiveCharge(engine, now, nowElapsed);
+                    }
+                }
+                liveSegOn = false;
+                liveSegDur = 0;
+                liveSegMs = 0;
+                liveSegMah = 0;
+                liveSegPct = 0;
+                if (engine.segOpen && engine.segScreenOn) {
+                    liveSegOn = true;
+                    liveSegDur = Math.max(0, nowElapsed - engine.segStartElapsed);
+                    liveSegMs = engine.segMs;
+                    liveSegMah = engine.segMas / 3600.0;
+                    liveSegPct = Math.max(0, -engine.segPct);
                 }
             }
-            if (engine.segOpen && engine.segScreenOn) {
-                liveSegOn = true;
-                liveSegDur = Math.max(0, nowElapsed - engine.segStartElapsed);
-                liveSegMs = engine.segMs;
-                liveSegMah = engine.segMas / 3600.0;
-                liveSegPct = Math.max(0, -engine.segPct);
+            long key = ((long) st.minChargePct() << 48)
+                    ^ ((long) st.healthWindowDays() << 38)
+                    ^ ((long) st.sotWindowDays() << 28)
+                    ^ ((long) snap.designMah << 8)
+                    ^ (perPctKey * 31L)
+                    ^ (offsetKey * 131L)
+                    ^ (todayStart * 17L)
+                    ^ ((long) st.sotMethod() << 3)
+                    ^ (snap.currentSupported ? 2L : 0L)
+                    ^ (Lang.turkish() ? 1L : 0L);
+            base = getOrBuildBase(engine.db, st, snap, now, todayStart, rev, key);
+            if (Db.REVISION.get() == rev) {
+                break;
             }
         }
+
+        DetailedData out = base.shallowCopy();
+        out.nowWall = now;
+        out.liveChargeCounterMah = engine.chargeCounterMah();
+        out.sensorCalibration = engine.currentCalibration();
+
         if (liveSegOn && liveSegDur > 0 && !out.daily14D.isEmpty()) {
             List<DailyBar> mergedBars = new ArrayList<>(out.daily14D);
             int lastIdx = mergedBars.size() - 1;
-            DailyBar prevToday = mergedBars.get(lastIdx);
-            DailyBar liveToday = new DailyBar();
-            liveToday.label = prevToday.label;
-            long totOnMs = base.todayClosedOnMs + liveSegDur;
-            long totMeasMs = base.todayClosedMeasuredMs + liveSegMs;
-            double totMah = base.todayClosedOnMah + liveSegMah;
-            double totPct = base.todayClosedOnPct + liveSegPct;
-            liveToday.sotHours = totOnMs / (double) HOUR_MS;
-            liveToday.drainPctPerHour = computeBarDrainRate(totOnMs, totMeasMs, totMah, totPct,
-                    snap.perPctMah, snap.currentSupported, st.sotMethod() == Settings.METHOD_PCT);
-            mergedBars.set(lastIdx, liveToday);
+            long liveTodayDur = Math.min(liveSegDur, Math.max(0L, now - todayStart));
+            long liveYestDur = liveSegDur - liveTodayDur;
+            boolean preferPct = st.sotMethod() == Settings.METHOD_PCT;
+
+            if (liveTodayDur > 0) {
+                double frac = (double) liveTodayDur / liveSegDur;
+                DailyBar prevToday = mergedBars.get(lastIdx);
+                DailyBar liveToday = new DailyBar();
+                liveToday.label = prevToday.label;
+                long totOnMs = base.todayClosedOnMs + liveTodayDur;
+                long totMeasMs = base.todayClosedMeasuredMs + Math.round(liveSegMs * frac);
+                double totMah = base.todayClosedOnMah + liveSegMah * frac;
+                double totPct = base.todayClosedOnPct + liveSegPct * frac;
+                liveToday.sotHours = totOnMs / (double) HOUR_MS;
+                liveToday.drainPctPerHour = computeBarDrainRate(totOnMs, totMeasMs, totMah, totPct,
+                        snap.perPctMah, snap.currentSupported, preferPct);
+                mergedBars.set(lastIdx, liveToday);
+            }
+            if (liveYestDur > 0 && lastIdx >= 1) {
+                double frac = (double) liveYestDur / liveSegDur;
+                DailyBar prevYest = mergedBars.get(lastIdx - 1);
+                DailyBar liveYest = new DailyBar();
+                liveYest.label = prevYest.label;
+                long totOnMs = base.yestClosedOnMs + liveYestDur;
+                long totMeasMs = base.yestClosedMeasuredMs + Math.round(liveSegMs * frac);
+                double totMah = base.yestClosedOnMah + liveSegMah * frac;
+                double totPct = base.yestClosedOnPct + liveSegPct * frac;
+                liveYest.sotHours = totOnMs / (double) HOUR_MS;
+                liveYest.drainPctPerHour = computeBarDrainRate(totOnMs, totMeasMs, totMah, totPct,
+                        snap.perPctMah, snap.currentSupported, preferPct);
+                mergedBars.set(lastIdx - 1, liveYest);
+            }
             out.daily14D = mergedBars;
         }
         if (liveCharge != null) {
@@ -332,7 +375,9 @@ final class DetailedData {
         List<Db.ChargeSample> ds = downsample(raw, MAX_CHART_POINTS);
         CurveCache next = new CurveCache(chargeStart, now, live, ds);
         if (live) {
-            liveCurveCache = next;
+            if (ds.size() >= 2) {
+                liveCurveCache = next;
+            }
         } else {
             curveCache = next;
         }
@@ -352,7 +397,6 @@ final class DetailedData {
 
     private static DetailedData buildBase(Db db, Settings st, Snapshot snap, long now, long todayStart) {
         DetailedData d = new DetailedData();
-        d.todaySpanMs = Math.max(0, now - todayStart);
 
         // 1. Overview 24H events + state temp averages
         List<Db.EventPoint> events7d = db.recentEvents(now - 7 * DAY_MS);
@@ -480,8 +524,8 @@ final class DetailedData {
         return d;
     }
 
-    private static List<DailyBar> buildDailyBars(DetailedData holder, List<Db.Segment> segs, long[] dayStarts,
-                                                 double perPctMah, boolean sensorSupported, boolean preferPct) {
+    static List<DailyBar> buildDailyBars(DetailedData holder, List<Db.Segment> segs, long[] dayStarts,
+                                         double perPctMah, boolean sensorSupported, boolean preferPct) {
         int days = dayStarts.length;
         long[] onMs = new long[days];
         double[] onMah = new double[days];
@@ -491,14 +535,32 @@ final class DetailedData {
             if (!s.screenOn || s.durMs <= 0) {
                 continue;
             }
-            int idx = findDayBucket(dayStarts, s.end);
-            if (idx < 0 || idx >= days) {
+            long segEnd = s.end;
+            long segStart = segEnd - s.durMs;
+            if (segEnd <= dayStarts[0]) {
                 continue;
             }
-            onMs[idx] += s.durMs;
-            measuredMs[idx] += s.ms;
-            onMah[idx] += s.mas / 3600.0;
-            onPct[idx] += Math.max(0, -s.pct);
+            int first = Math.max(0, findDayBucket(dayStarts, segStart));
+            double segMah = s.mas / 3600.0;
+            double segPct = Math.max(0, -s.pct);
+            for (int i = first; i < days; i++) {
+                long bStart = dayStarts[i];
+                if (bStart >= segEnd) {
+                    break;
+                }
+                long bEnd = (i + 1 < days) ? dayStarts[i + 1] : segEnd;
+                long ovStart = Math.max(segStart, bStart);
+                long ovEnd = Math.min(segEnd, bEnd);
+                long ov = ovEnd - ovStart;
+                if (ov <= 0) {
+                    continue;
+                }
+                double frac = (double) ov / s.durMs;
+                onMs[i] += ov;
+                measuredMs[i] += Math.round(s.ms * frac);
+                onMah[i] += segMah * frac;
+                onPct[i] += segPct * frac;
+            }
         }
         if (holder != null && days > 0) {
             int last = days - 1;
@@ -506,9 +568,16 @@ final class DetailedData {
             holder.todayClosedMeasuredMs = measuredMs[last];
             holder.todayClosedOnMah = onMah[last];
             holder.todayClosedOnPct = onPct[last];
+            if (days >= 2) {
+                int yest = days - 2;
+                holder.yestClosedOnMs = onMs[yest];
+                holder.yestClosedMeasuredMs = measuredMs[yest];
+                holder.yestClosedOnMah = onMah[yest];
+                holder.yestClosedOnPct = onPct[yest];
+            }
         }
         SimpleDateFormat wkFmt = new SimpleDateFormat("EEE", Lang.locale());
-        SimpleDateFormat mdFmt = new SimpleDateFormat("M/d", Lang.locale());
+        SimpleDateFormat mdFmt = new SimpleDateFormat(Lang.turkish() ? "d/M" : "M/d", Lang.locale());
         Date tmpDate = new Date();
         List<DailyBar> out = new ArrayList<>(days);
         for (int i = 0; i < days; i++) {
@@ -543,13 +612,14 @@ final class DetailedData {
         return havePct ? onPct / (onMs / (double) HOUR_MS) : Double.NaN;
     }
 
-    private static void computeThermalAnalytics(DetailedData d, List<Db.TempSample> samples, long todayStart, long now) {
+    static void computeThermalAnalytics(DetailedData d, List<Db.TempSample> samples, long todayStart, long now) {
         long since7 = now - 7 * DAY_MS;
         long[] z7 = new long[4];
         long zTot7 = 0;
         long o40 = 0;
         long o43 = 0;
         long tot30 = 0;
+        long todaySpan = 0;
 
         // Daily min/avg/max for 7D and weekly buckets (4 weeks) for 30D
         long[] days7 = recentDayStarts(todayStart, 7);
@@ -578,6 +648,12 @@ final class DetailedData {
             double c = cur.tempC;
             if (dt > 0) {
                 tot30 += dt;
+                long segEnd = cur.ts + dt;
+                long ovStart = Math.max(cur.ts, todayStart);
+                long ovEnd = Math.min(segEnd, now);
+                if (ovEnd > ovStart) {
+                    todaySpan += ovEnd - ovStart;
+                }
                 if (c >= 40.0) {
                     o40 += dt;
                 }
@@ -616,6 +692,7 @@ final class DetailedData {
         d.over40Ms30d = o40;
         d.over43Ms30d = o43;
         d.totalTempMs30d = tot30;
+        d.todaySpanMs = todaySpan;
 
         SimpleDateFormat wkFmt = new SimpleDateFormat("EEE", Lang.locale());
         Date tmpDate = new Date();

@@ -1,3 +1,3 @@
 - Fixed instantaneous live power readout (liveWatts) scaling from mW to W.
 - Added Linux build script (build.sh) and Fastlane store metadata for F-Droid.
-- Includes Detailed Mode 4-tab dashboard, Time to 100% & Avg 0→100% charging metrics, calibrated health & SoT confidence, and full CSV/JSON ZIP export.
+- Includes 4-tab OLED dashboard, Time to 100% & Avg 0→100% charging metrics, calibrated health & SoT confidence, and full CSV/JSON ZIP export.

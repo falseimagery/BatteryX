@@ -191,7 +191,7 @@ final class Engine {
         if (rawLevel < 0 || scale <= 0) {
             return;
         }
-        int newLevel = Math.round(rawLevel * 100f / scale);
+        int newLevel = Math.min(100, Math.max(0, Math.round(rawLevel * 100f / scale)));
         int newPlugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
         int newStatus = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
         int newHealth = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN);
@@ -318,7 +318,7 @@ final class Engine {
         }
         try {
             int cap = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-            if (cap >= 0 && cap <= 100 && cap != segLastLevel) {
+            if ((cap > 0 || (cap == 0 && segLastLevel <= 2)) && cap <= 100 && cap != segLastLevel) {
                 segPct += cap - segLastLevel;
                 segLastLevel = cap;
                 level = cap;
@@ -345,6 +345,7 @@ final class Engine {
             if (chargeActive) {
                 boolean usable = currentValid && currentReader.signKnown();
                 double ma = usable ? ua / 1000.0 : Double.NaN;
+                boolean wasMeasuring = measuringCharge();
                 if (usable) {
                     // Refresh emaMa before measuringCharge() so recovery from a net-drain stall or >60 s sleep
                     // gap clears chargeStalled() and re-acquires the charging wake lock immediately.
@@ -358,8 +359,10 @@ final class Engine {
                     emaLastElapsed = now;
                 }
                 boolean measuring = measuringCharge();
-                // Unit/sign unknown, paused, or post-termination: the interval stays unmeasured.
-                if (meter.integrate(now, ua, usable && measuring)) {
+                // Integrate while measuring, or on the closing tick transitioning out of measuring so the
+                // outgoing active interval leaves no uncovered hole. Recovering from stall anchors cleanly
+                // without phantom charge (see ChargeMeter.integrate).
+                if (meter.integrate(now, ua, usable && (wasMeasuring || measuring))) {
                     addEnergy();
                     chPeakMa = Math.max(chPeakMa, ma);
                     chPeakMw = Math.max(chPeakMw, ma * voltageMv / 1000.0);
@@ -371,10 +374,10 @@ final class Engine {
                         }
                     }
                 }
-                meter.account(now, measuringCharge());
                 if (!chFullSeen && level >= 100 && ch100Elapsed != NOT_REACHED && now - ch100Elapsed >= FULL_CAP_MS) {
                     markFull("timeout");
                 }
+                meter.account(now, measuringCharge());
             }
             logCurve(now);
         } else if (segOpen) {
@@ -651,6 +654,9 @@ final class Engine {
         currentReader.recalibrate();
         currentValid = false;
         currentUa = 0;
+        emaMa = Double.NaN;
+        emaLastElapsed = NOT_REACHED;
+        dischargeAcc.reset();
         logEvent("recalibrate", null);
     }
 
@@ -1010,26 +1016,22 @@ final class Engine {
                 if (!nowPlugged || level < chLastLevel) {
                     chargeActive = false;
                     storeCharge(buildCharge(now - gapMs, savedWall));
-                } else {
+                } else if (!chFullSeen) {
                     if (gapMs > CHARGE_GAP_MS) {
-                        chGap = true;
-                    } else if (gapMs > 0 && !chFullSeen) {
+                        if (chargeStalled() && level == chLastLevel) {
+                            // Restart occurred during an Adaptive Charging or charge-limit hold: preserve prior clean run.
+                            meter.splitRun();
+                        } else {
+                            chGap = true;
+                        }
+                    } else if (gapMs > 0) {
                         // Account short unmeasured restart gaps so edgeCoverage() reflects missed time accurately.
-                        if (!chargeStalled()) {
+                        if (measuringCharge()) {
                             meter.activeMs += gapMs;
                         } else if (meter.curFrom >= 0) {
                             meter.runPauseMs += gapMs;
                             if (meter.runPauseMs > PowerAccumulator.MAX_GAP_MS) {
-                                meter.curFrom = -1;
-                                meter.curFromMas = 0;
-                                meter.curFromActiveMs = 0;
-                                meter.curFromCoveredMs = 0;
-                                meter.lastEdge = -1;
-                                meter.lastEdgeMas = 0;
-                                meter.lastEdgeActiveMs = 0;
-                                meter.lastEdgeCoveredMs = 0;
-                                meter.runPauseMs = 0;
-                                meter.pauseSplitPending = true;
+                                meter.splitRun();
                             }
                         }
                     }

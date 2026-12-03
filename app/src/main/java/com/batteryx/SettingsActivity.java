@@ -13,7 +13,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -35,7 +37,11 @@ public final class SettingsActivity extends Activity {
     private static final int[] HEALTH_DAYS = {7, 14, 30, 60, 90, 180, 365};
     private static final int[] MIN_CHARGE = {20, 30, 40, 50, 60, 70, 80};
     private static final int REQ_EXPORT = 1;
+    private static final int REQ_UNKNOWN_SOURCES = 2;
     private static final long SENSOR_REFRESH_MS = 2000L;
+    private static final long UPDATE_CACHE_TTL_MS = 15 * 60_000L;
+    private static final String KEY_PENDING_INSTALL = "pending_install";
+    private static final String KEY_LATEST_AVAILABLE = "latest_available";
 
     private interface IntChange {
         void onChange(int value);
@@ -45,14 +51,17 @@ public final class SettingsActivity extends Activity {
         String of(int value);
     }
 
-    private interface ToggleChange {
-        void onToggle(boolean on);
-    }
+    private static final int OP_IDLE = 0;
+    private static final int OP_CHECKING = 1;
+    private static final int OP_DOWNLOADING = 2;
 
     private static final AtomicBoolean EXPORTING = new AtomicBoolean(false);
     private static final AtomicBoolean UPDATING = new AtomicBoolean(false);
+    private static volatile int updateOp = OP_IDLE;
     private static volatile Updater.Release pendingInstall;
     private static volatile Updater.Release latestAvailable;
+    private static volatile long latestAvailableAtElapsed;
+    private static WeakReference<SettingsActivity> activeInstance = new WeakReference<>(null);
 
     private static final int UPDATE_STATE_IDLE = 0;
     private static final int UPDATE_STATE_BUSY = 1;
@@ -92,12 +101,47 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeInstance = new WeakReference<>(this);
         engine = Engine.get(this);
         st = engine.settings;
+        if (savedInstanceState != null) {
+            if (pendingInstall == null) {
+                pendingInstall = Updater.Release.fromBundle(savedInstanceState.getBundle(KEY_PENDING_INSTALL));
+            }
+            if (latestAvailable == null) {
+                Updater.Release restored = Updater.Release.fromBundle(
+                        savedInstanceState.getBundle(KEY_LATEST_AVAILABLE));
+                if (restored != null) {
+                    latestAvailable = restored;
+                    latestAvailableAtElapsed = SystemClock.elapsedRealtime();
+                }
+            }
+        }
         if (!UPDATING.get()) {
             Updater.cleanupCache(getApplicationContext());
         }
         build();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        Updater.Release pending = pendingInstall;
+        if (pending != null) {
+            outState.putBundle(KEY_PENDING_INSTALL, pending.toBundle());
+        }
+        Updater.Release avail = latestAvailable;
+        if (avail != null) {
+            outState.putBundle(KEY_LATEST_AVAILABLE, avail.toBundle());
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (updateOp != OP_IDLE) {
+            startUpdateSpinner();
+        }
     }
 
     @Override
@@ -108,24 +152,46 @@ public final class SettingsActivity extends Activity {
             recreate();
             return;
         }
+        Updater.setForegroundActivity(this);
         ui.removeCallbacks(refreshSensor);
         ui.post(refreshSensor);
-        // Auto-resume a pending update immediately after the user enables "Install unknown apps".
+        Intent confirm = Updater.takePendingConfirm();
+        if (confirm != null) {
+            try {
+                startActivity(confirm);
+            } catch (Exception e) {
+                Updater.cleanupCache(this);
+                Toast.makeText(this, Lang.s(R.string.update_failed), Toast.LENGTH_LONG).show();
+            }
+        }
+        // Auto-resume a pending update after the user returns from "Install unknown apps" (including after killUid).
         Updater.Release pending = pendingInstall;
-        if (pending != null && getPackageManager().canRequestPackageInstalls()) {
+        if (pending != null) {
             pendingInstall = null;
-            startDownloadAndInstall(pending);
+            if (getPackageManager().canRequestPackageInstalls()) {
+                startDownloadAndInstall(pending);
+            }
         }
     }
 
     @Override
     protected void onPause() {
+        Updater.clearForegroundActivity(this);
         ui.removeCallbacks(refreshSensor);
         super.onPause();
     }
 
     @Override
+    protected void onStop() {
+        stopUpdateSpinner();
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
+        if (activeInstance.get() == this) {
+            activeInstance = new WeakReference<>(null);
+        }
         stopUpdateSpinner();
         if (activeDialog != null) {
             activeDialog.dismiss();
@@ -184,12 +250,6 @@ public final class SettingsActivity extends Activity {
 
         // General
         LinearLayout gen = sectionCard(R.string.general);
-        toggleRow(gen, Lang.s(R.string.detailed_mode), st.detailedMode(), false, new ToggleChange() {
-            @Override
-            public void onToggle(boolean on) {
-                st.setDetailedMode(on);
-            }
-        });
         action(gen, Lang.s(R.string.language), Lang.turkish() ? "Türkçe" : "English", Ui.TEXT2, false,
                 new View.OnClickListener() {
                     @Override
@@ -316,67 +376,6 @@ public final class SettingsActivity extends Activity {
         LinearLayout card = Ui.card(this);
         content.addView(card, Ui.matchWrap());
         return card;
-    }
-
-    /** A titled row with a native OLED pill switch on the right. */
-    private void toggleRow(LinearLayout card, String title, boolean initial, boolean last, final ToggleChange change) {
-        LinearLayout row = Ui.horizontal(this);
-        row.setMinimumHeight(Ui.dp(this, 41));
-        int hPad = Ui.dp(this, 14);
-        row.setPadding(hPad, 0, hPad, 0);
-        row.addView(Ui.text(this, title, 14, Ui.TEXT, Ui.REGULAR), Ui.weight(1f));
-
-        final TextView stateLbl = Ui.text(this, Lang.s(initial ? R.string.on : R.string.off),
-                12.5f, initial ? Ui.ACCENT : Ui.TEXT3, Ui.MEDIUM);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.setMarginEnd(Ui.dp(this, 10));
-        row.addView(stateLbl, slp);
-
-        final int trackW = Ui.dp(this, 38);
-        final int trackH = Ui.dp(this, 22);
-        final int knobSz = Ui.dp(this, 16);
-        final int pad = Ui.dp(this, 3);
-        final FrameLayout track = new FrameLayout(this);
-        final View knob = new View(this);
-        FrameLayout.LayoutParams klp = new FrameLayout.LayoutParams(knobSz, knobSz, Gravity.CENTER_VERTICAL);
-        klp.setMarginStart(initial ? trackW - knobSz - pad : pad);
-        track.addView(knob, klp);
-        styleSwitch(track, knob, initial);
-        row.addView(track, new LinearLayout.LayoutParams(trackW, trackH));
-
-        final boolean[] on = {initial};
-        Ui.pressable(row, 0);
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                on[0] = !on[0];
-                stateLbl.setText(Lang.s(on[0] ? R.string.on : R.string.off));
-                stateLbl.setTextColor(on[0] ? Ui.ACCENT : Ui.TEXT3);
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) knob.getLayoutParams();
-                lp.setMarginStart(on[0] ? trackW - knobSz - pad : pad);
-                knob.setLayoutParams(lp);
-                styleSwitch(track, knob, on[0]);
-                change.onToggle(on[0]);
-            }
-        });
-        card.addView(row, Ui.matchWrap());
-        if (!last) {
-            Ui.cardDivider(this, card);
-        }
-    }
-
-    private void styleSwitch(FrameLayout track, View knob, boolean on) {
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setCornerRadius(Ui.dp(this, 11));
-        bg.setColor(on ? 0x382FD98A : 0xFF1B1B22);
-        bg.setStroke(Math.max(1, Ui.dp(this, 1)), on ? Ui.ACCENT : 0xFF2A2A33);
-        track.setBackground(bg);
-
-        android.graphics.drawable.GradientDrawable kd = new android.graphics.drawable.GradientDrawable();
-        kd.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        kd.setColor(on ? Ui.ACCENT : 0xFF8E8E97);
-        knob.setBackground(kd);
     }
 
     /** A titled row inside a card with a value on the right; tappable when given a listener. */
@@ -508,7 +507,7 @@ public final class SettingsActivity extends Activity {
         }
         wrap.addView(input, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        showDialog(Ui.dialog(this)
+        AlertDialog.Builder builder = Ui.dialog(this)
                 .setTitle(Lang.s(R.string.design_dialog_title))
                 .setView(wrap)
                 .setPositiveButton(Lang.s(R.string.save), new DialogInterface.OnClickListener() {
@@ -537,7 +536,11 @@ public final class SettingsActivity extends Activity {
                         }
                     }
                 })
-                .setNegativeButton(Lang.s(R.string.cancel), null));
+                .setNegativeButton(Lang.s(R.string.cancel), null);
+        if (engine.dualCell) {
+            builder.setMessage(Lang.s(R.string.dm_dual_cell_hint));
+        }
+        showDialog(builder);
     }
 
     private void confirmRecalibrate(final TextView value) {
@@ -584,6 +587,14 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_UNKNOWN_SOURCES) {
+            Updater.Release pending = pendingInstall;
+            pendingInstall = null;
+            if (pending != null && getPackageManager().canRequestPackageInstalls()) {
+                startDownloadAndInstall(pending);
+            }
+            return;
+        }
         if (requestCode != REQ_EXPORT || resultCode != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
@@ -640,6 +651,10 @@ public final class SettingsActivity extends Activity {
                     public void onClick(DialogInterface d, int which) {
                         engine.eraseAll();
                         DetailedData.reset();
+                        latestAvailable = null;
+                        latestAvailableAtElapsed = 0;
+                        pendingInstall = null;
+                        Updater.clearPendingConfirm();
                         Toast.makeText(SettingsActivity.this, Lang.s(R.string.erased), Toast.LENGTH_SHORT).show();
                         recreate();
                     }
@@ -648,6 +663,9 @@ public final class SettingsActivity extends Activity {
     }
 
     private void showDialog(AlertDialog.Builder builder) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         if (activeDialog != null) {
             activeDialog.dismiss();
         }
@@ -679,13 +697,18 @@ public final class SettingsActivity extends Activity {
         row.addView(badge, blp);
 
         TextView title = Ui.text(this, Lang.s(R.string.check_updates), 14, Ui.TEXT, Ui.MEDIUM);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(title, Ui.weight(1f));
 
         updatePill = Ui.text(this, "", 12, Ui.ACCENT, Ui.MEDIUM);
+        updatePill.setSingleLine(true);
         updatePill.setGravity(Gravity.CENTER);
         updatePill.setPadding(Ui.dp(this, 12), Ui.dp(this, 5), Ui.dp(this, 12), Ui.dp(this, 5));
-        row.addView(updatePill, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.setMarginStart(Ui.dp(this, 10));
+        row.addView(updatePill, plp);
 
         row.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -695,11 +718,20 @@ public final class SettingsActivity extends Activity {
         });
         card.addView(row, Ui.matchWrap());
 
-        Updater.Release avail = latestAvailable;
-        if (avail != null && Updater.compareVersions(avail.version, version()) > 0) {
-            setUpdateState(UPDATE_STATE_AVAILABLE, "↓ v" + avail.version);
+        int op = updateOp;
+        if (op == OP_CHECKING) {
+            setUpdateState(UPDATE_STATE_BUSY, Lang.s(R.string.checking_updates));
+        } else if (op == OP_DOWNLOADING) {
+            setUpdateState(UPDATE_STATE_BUSY, Lang.s(R.string.updating));
         } else {
-            setUpdateState(UPDATE_STATE_IDLE, Lang.s(R.string.check_btn));
+            Updater.Release avail = latestAvailable;
+            if (avail != null
+                    && SystemClock.elapsedRealtime() - latestAvailableAtElapsed < UPDATE_CACHE_TTL_MS
+                    && Updater.compareVersions(avail.version, version()) > 0) {
+                setUpdateState(UPDATE_STATE_AVAILABLE, "↓ v" + avail.version);
+            } else {
+                setUpdateState(UPDATE_STATE_IDLE, Lang.s(R.string.check_btn));
+            }
         }
     }
 
@@ -774,19 +806,21 @@ public final class SettingsActivity extends Activity {
         }
         final String current = version();
         Updater.Release cached = latestAvailable;
-        if (cached != null && Updater.compareVersions(cached.version, current) > 0) {
+        if (cached != null
+                && SystemClock.elapsedRealtime() - latestAvailableAtElapsed < UPDATE_CACHE_TTL_MS
+                && Updater.compareVersions(cached.version, current) > 0) {
             showUpdateDialog(cached);
             return;
         }
         if (!UPDATING.compareAndSet(false, true)) {
             return;
         }
+        updateOp = OP_CHECKING;
         setUpdateState(UPDATE_STATE_BUSY, Lang.s(R.string.checking_updates));
-        runUpdateCheck(getApplicationContext(), new WeakReference<>(this), current);
+        runUpdateCheck(getApplicationContext(), current);
     }
 
-    private static void runUpdateCheck(final Context app, final WeakReference<SettingsActivity> ref,
-                                       final String currentVersion) {
+    private static void runUpdateCheck(final Context app, final String currentVersion) {
         final Handler main = new Handler(Looper.getMainLooper());
         new Thread(new Runnable() {
             @Override
@@ -798,36 +832,39 @@ public final class SettingsActivity extends Activity {
                 } catch (Exception e) {
                     failed = true;
                 } finally {
-                    UPDATING.set(false);
+                    final Updater.Release rel = found;
+                    final boolean err = failed;
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            updateOp = OP_IDLE;
+                            UPDATING.set(false);
+                            SettingsActivity act = activeInstance.get();
+                            if (err || rel == null) {
+                                if (act != null) {
+                                    act.setUpdateState(UPDATE_STATE_IDLE, Lang.s(R.string.check_btn));
+                                }
+                                Toast.makeText(app, Lang.s(R.string.update_check_failed), Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            if (Updater.compareVersions(rel.version, currentVersion) > 0) {
+                                latestAvailable = rel;
+                                latestAvailableAtElapsed = SystemClock.elapsedRealtime();
+                                if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+                                    act.setUpdateState(UPDATE_STATE_AVAILABLE, "↓ v" + rel.version);
+                                    act.showUpdateDialog(rel);
+                                }
+                            } else {
+                                latestAvailable = null;
+                                latestAvailableAtElapsed = 0;
+                                if (act != null) {
+                                    act.setUpdateState(UPDATE_STATE_UP_TO_DATE, "✓ " + Lang.s(R.string.up_to_date));
+                                }
+                                Toast.makeText(app, Lang.s(R.string.up_to_date), Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    });
                 }
-                final Updater.Release rel = found;
-                final boolean err = failed;
-                main.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        SettingsActivity act = ref.get();
-                        if (err || rel == null) {
-                            if (act != null) {
-                                act.setUpdateState(UPDATE_STATE_IDLE, Lang.s(R.string.check_btn));
-                            }
-                            Toast.makeText(app, Lang.s(R.string.update_check_failed), Toast.LENGTH_SHORT).show();
-                            return;
-                        }
-                        if (Updater.compareVersions(rel.version, currentVersion) > 0) {
-                            latestAvailable = rel;
-                            if (act != null && !act.isFinishing() && !act.isDestroyed()) {
-                                act.setUpdateState(UPDATE_STATE_AVAILABLE, "↓ v" + rel.version);
-                                act.showUpdateDialog(rel);
-                            }
-                        } else {
-                            latestAvailable = null;
-                            if (act != null) {
-                                act.setUpdateState(UPDATE_STATE_UP_TO_DATE, "✓ " + Lang.s(R.string.up_to_date));
-                            }
-                            Toast.makeText(app, Lang.s(R.string.up_to_date), Toast.LENGTH_SHORT).show();
-                        }
-                    }
-                });
             }
         }, "batteryx-update-check").start();
     }
@@ -857,7 +894,7 @@ public final class SettingsActivity extends Activity {
             try {
                 Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + getPackageName()));
-                startActivity(i);
+                startActivityForResult(i, REQ_UNKNOWN_SOURCES);
             } catch (ActivityNotFoundException e) {
                 pendingInstall = null;
                 Toast.makeText(this, Lang.s(R.string.not_available_device), Toast.LENGTH_SHORT).show();
@@ -871,38 +908,43 @@ public final class SettingsActivity extends Activity {
         if (!UPDATING.compareAndSet(false, true)) {
             return;
         }
+        updateOp = OP_DOWNLOADING;
         setUpdateState(UPDATE_STATE_BUSY, Lang.s(R.string.updating));
-        runUpdateDownload(getApplicationContext(), new WeakReference<>(this), rel, version());
+        runUpdateDownload(getApplicationContext(), rel, version());
     }
 
-    private static void runUpdateDownload(final Context app, final WeakReference<SettingsActivity> ref,
-                                          final Updater.Release rel, final String currentVersion) {
+    private static void runUpdateDownload(final Context app, final Updater.Release rel, final String currentVersion) {
         final Handler main = new Handler(Looper.getMainLooper());
         new Thread(new Runnable() {
             @Override
             public void run() {
-                boolean ok;
+                boolean ok = false;
                 try {
                     Updater.downloadAndInstall(app, rel, currentVersion);
                     ok = true;
                 } catch (Exception e) {
                     ok = false;
                 } finally {
-                    UPDATING.set(false);
+                    final boolean done = ok;
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            updateOp = OP_IDLE;
+                            UPDATING.set(false);
+                            SettingsActivity act = activeInstance.get();
+                            if (!done) {
+                                latestAvailable = null;
+                                latestAvailableAtElapsed = 0;
+                                if (act != null) {
+                                    act.setUpdateState(UPDATE_STATE_IDLE, Lang.s(R.string.check_btn));
+                                }
+                                Toast.makeText(app, Lang.s(R.string.update_failed), Toast.LENGTH_LONG).show();
+                            } else if (act != null) {
+                                act.setUpdateState(UPDATE_STATE_AVAILABLE, "↓ v" + rel.version);
+                            }
+                        }
+                    });
                 }
-                final boolean done = ok;
-                main.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        SettingsActivity act = ref.get();
-                        if (act != null) {
-                            act.setUpdateState(UPDATE_STATE_AVAILABLE, "↓ v" + rel.version);
-                        }
-                        if (!done) {
-                            Toast.makeText(app, Lang.s(R.string.update_failed), Toast.LENGTH_LONG).show();
-                        }
-                    }
-                });
             }
         }, "batteryx-update-dl").start();
     }

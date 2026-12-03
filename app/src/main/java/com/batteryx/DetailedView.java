@@ -7,6 +7,7 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -18,7 +19,7 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * Fit-to-screen Detailed Mode workspace: compact live hero, 4 tabs (Overview, Health, Charges, Thermal),
+ * Fit-to-screen 4-tab OLED battery dashboard: compact live hero, 4 tabs (Overview, Health, Charges, Thermal),
  * interactive scrubbable {@link GraphView}, 4-column KPI strip, and 3 exclusive collapsible accordion cards.
  */
 final class DetailedView {
@@ -240,6 +241,8 @@ final class DetailedView {
         LinearLayout ghRow = Ui.horizontal(ctx);
         LinearLayout ghLeft = Ui.vertical(ctx);
         chartTitle = Ui.text(ctx, "", 12, Ui.TEXT, Ui.MEDIUM);
+        chartTitle.setSingleLine(true);
+        chartTitle.setEllipsize(TextUtils.TruncateAt.END);
         ghLeft.addView(chartTitle, Ui.matchWrap());
         chartReadout = Ui.tabular(Ui.text(ctx, "—", 10.5f, Ui.ACCENT, Ui.REGULAR));
         chartReadout.setSingleLine(true);
@@ -303,7 +306,9 @@ final class DetailedView {
         legendLeft.setEllipsize(TextUtils.TruncateAt.END);
         legRow.addView(legendLeft, Ui.weight(1f));
         legendRight = Ui.text(ctx, Lang.s(R.string.dm_scrub_hint), 10, Ui.TEXT_MUTED, Ui.REGULAR);
-        legRow.addView(legendRight, wrap());
+        LinearLayout.LayoutParams lrLp = wrap();
+        lrLp.setMarginStart(Ui.dp(ctx, 8));
+        legRow.addView(legendRight, lrLp);
         graphCard.addView(legRow, Ui.matchWrap());
 
         LinearLayout.LayoutParams gcLp = Ui.matchWrap();
@@ -314,17 +319,22 @@ final class DetailedView {
         LinearLayout kpiCard = Ui.card(ctx);
         LinearLayout kpiRow = Ui.horizontal(ctx);
         kpiRow.setPadding(0, Ui.dp(ctx, 8), 0, Ui.dp(ctx, 8));
+        int kPad = Ui.dp(ctx, 2);
         for (int i = 0; i < 4; i++) {
             LinearLayout col = Ui.vertical(ctx);
             col.setGravity(Gravity.CENTER_HORIZONTAL);
+            col.setPadding(kPad, 0, kPad, 0);
             kpiLbl[i] = Ui.text(ctx, "", 9.5f, Ui.TEXT3, Ui.MEDIUM);
             kpiLbl[i].setLetterSpacing(0.06f);
             kpiLbl[i].setGravity(Gravity.CENTER);
             kpiLbl[i].setSingleLine(true);
+            kpiLbl[i].setEllipsize(TextUtils.TruncateAt.END);
             col.addView(kpiLbl[i], Ui.matchWrap());
             kpiVal[i] = Ui.tabular(Ui.text(ctx, "—", 13.5f, Ui.TEXT, Ui.MEDIUM));
             kpiVal[i].setGravity(Gravity.CENTER);
-            kpiVal[i].setSingleLine(true);
+            kpiVal[i].setMaxLines(1);
+            kpiVal[i].setEllipsize(TextUtils.TruncateAt.END);
+            kpiVal[i].setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_DIP);
             kpiColor[i] = Ui.TEXT;
             LinearLayout.LayoutParams vlp = Ui.matchWrap();
             vlp.topMargin = Ui.dp(ctx, 3);
@@ -542,8 +552,10 @@ final class DetailedView {
             defaultReadout = Lang.s(R.string.full_charge_sot) + " · " + Fmt.duration(s.fullSotMs);
             show(legendLeft, "▪ " + Lang.s(R.string.dm_legend_sot) + "   --- " + Lang.s(R.string.dm_kpi_on_rate));
         }
-        show(chartReadout, defaultReadout);
-        chartReadout.setTextColor(defaultReadoutColor);
+        if (!userScrubbing) {
+            show(chartReadout, defaultReadout);
+            chartReadout.setTextColor(defaultReadoutColor);
+        }
 
         setKpi(0, R.string.dm_kpi_full_sot, Fmt.duration(s.fullSotMs), Ui.TEXT);
         setKpi(1, R.string.dm_kpi_on_rate, Fmt.pctPerHour(s.pctPerHour, 1), Ui.TEXT);
@@ -647,19 +659,26 @@ final class DetailedView {
         int days = healthRange == 0 ? 30 : healthRange == 1 ? 90 : 0;
         graphView.configure(GraphView.MODE_HEALTH_TREND, s, d, f, 7, days, chargeSeries, false);
 
-        defaultReadoutColor = Ui.ACCENT;
+        boolean reliableSlope = s.trendPoints >= 3 && !Double.isNaN(s.trendSpanDays)
+                && s.trendSpanDays >= 14.0 && !Double.isNaN(s.trendSlopePerDay);
+        defaultReadoutColor = s.dualCell && !Double.isNaN(s.healthPct) && s.healthPct < 65.0 ? Ui.AMBER : Ui.ACCENT;
         if (!Double.isNaN(s.healthPct)) {
             StringBuilder rb = new StringBuilder(Fmt.pct(s.healthPct, 1))
                     .append(" · ").append(Fmt.mah(s.healthCapacityMah));
-            if (!Double.isNaN(s.trendSlopePerDay)) {
-                rb.append(" · ").append(Lang.s(R.string.dm_pts_yr, Fmt.num(s.trendSlopePerDay * 365.0, 1)));
+            if (reliableSlope) {
+                rb.append(" · ").append(formatSlopeYr(s.trendSlopePerDay));
+            }
+            if (s.dualCell && s.healthPct < 65.0) {
+                rb.append(" · 2S");
             }
             defaultReadout = rb.toString();
         } else {
-            defaultReadout = Lang.s(R.string.learning);
+            defaultReadout = Lang.s(R.string.learning) + (s.dualCell ? " · 2S" : "");
         }
-        show(chartReadout, defaultReadout);
-        chartReadout.setTextColor(defaultReadoutColor);
+        if (!userScrubbing) {
+            show(chartReadout, defaultReadout);
+            chartReadout.setTextColor(defaultReadoutColor);
+        }
         show(legendLeft, "• " + Lang.s(R.string.dm_valid) + "   ○ " + Lang.s(R.string.dm_outlier) + "   — ±SE");
 
         setKpi(0, R.string.dm_kpi_health, Double.isNaN(s.healthPct) ? "—" : Fmt.pct(s.healthPct, 1), Ui.TEXT);
@@ -686,8 +705,7 @@ final class DetailedView {
                     : Lang.s(R.string.dm_pts, Fmt.num(s.healthRandomSePct, 1));
             String r3 = Double.isNaN(s.healthSystematicSePct) ? "—"
                     : Lang.s(R.string.dm_pts, Fmt.num(s.healthSystematicSePct, 1));
-            String xDiff = Double.isNaN(s.healthCrossDiff) ? "—"
-                    : (s.healthCrossDiff >= 0 ? "+" : "−") + Fmt.pct(Math.abs(s.healthCrossDiff) * 100.0, 1);
+            String xDiff = formatSignedPct(s.healthCrossDiff);
             String offStr = Double.isNaN(s.healthOffsetMa) ? "" : Fmt.signedMa(s.healthOffsetMa);
             CharSequence r4 = "—".equals(xDiff) ? "—" : pair(xDiff, offStr);
             String key = "hl0|" + r0 + "|" + r1 + "|" + r2 + "|" + r3 + "|" + r4;
@@ -714,10 +732,8 @@ final class DetailedView {
                     ? pair(Fmt.mah(s.dischargeCapacityMah), Lang.s(R.string.dm_runs, s.dischargeRuns)) : "—";
             CharSequence r3 = s.fuelGaugeMah > 0 ? pair(Fmt.mah(s.fuelGaugeMah),
                     Lang.s(s.gaugeTrusted ? R.string.dm_trusted : R.string.dm_untrusted)) : "—";
-            String r4 = Double.isNaN(s.healthOffsetCorrection) ? "—"
-                    : (s.healthOffsetCorrection >= 0 ? "+" : "−")
-                    + Fmt.pct(Math.abs(s.healthOffsetCorrection) * 100.0, 1);
-            String key = "hl1|" + r0 + "|" + r1 + "|" + r2 + "|" + r3 + "|" + r4;
+            String r4 = formatSignedPct(s.healthOffsetCorrection);
+            String key = "hl1|" + s.dualCell + "|" + r0 + "|" + r1 + "|" + r2 + "|" + r3 + "|" + r4;
             if (!key.equals(accBodyKey[1])) {
                 accBodyKey[1] = key;
                 accBody[1].removeAllViews();
@@ -726,6 +742,9 @@ final class DetailedView {
                 addStatRow(accBody[1], Lang.s(R.string.dm_row_dis_cap), r2);
                 addStatRow(accBody[1], Lang.s(R.string.dm_row_gauge_cap), r3);
                 addStatRow(accBody[1], Lang.s(R.string.dm_row_offset_corr), r4);
+                if (s.dualCell) {
+                    addNoteRow(accBody[1], Lang.s(R.string.dm_dual_cell_hint), Ui.AMBER);
+                }
             }
         }
 
@@ -738,8 +757,7 @@ final class DetailedView {
         if (open == 2) {
             String r0 = s.phoneCyclesValid ? String.valueOf(s.phoneCycles) : "—";
             CharSequence r1 = pair(Fmt.num(s.cyclesTotal, 1), perDay);
-            String r2 = Double.isNaN(s.trendSlopePerDay) ? "—"
-                    : Lang.s(R.string.dm_pts_yr, Fmt.num(s.trendSlopePerDay * 365.0, 1));
+            String r2 = reliableSlope ? formatSlopeYr(s.trendSlopePerDay) : "—";
             String r3 = formatTempCoeff(s, f);
             String r4 = s.daysTo80 >= 0
                     ? Lang.s(s.wearFromTrend ? R.string.dm_trend_basis : R.string.dm_rated_basis) : "—";
@@ -801,8 +819,10 @@ final class DetailedView {
         } else {
             defaultReadout = Lang.s(R.string.dm_no_charges);
         }
-        show(chartReadout, defaultReadout);
-        chartReadout.setTextColor(defaultReadoutColor);
+        if (!userScrubbing) {
+            show(chartReadout, defaultReadout);
+            chartReadout.setTextColor(defaultReadoutColor);
+        }
         String serLbl = chargeSeries == GraphView.SERIES_W ? "W"
                 : chargeSeries == GraphView.SERIES_MA ? "mA" : (f ? "°F" : "°C");
         show(legendLeft, "• " + serLbl + "   --- " + Lang.s(R.string.dm_level_pct));
@@ -890,7 +910,7 @@ final class DetailedView {
                     Db.Charge ch = d.recentCharges.get(i);
                     long shownDur = ch.fullMs > 0 ? ch.fullMs : ch.durMs;
                     kb.append('|').append(ch.start).append(',').append(ch.startLevel).append(',')
-                            .append(ch.endLevel).append(',').append(shownDur / 60_000L)
+                            .append(ch.endLevel).append(',').append(Math.round(shownDur / 60_000.0))
                             .append(',').append(Math.round(ch.capacity));
                 }
                 String key = kb.toString();
@@ -954,8 +974,10 @@ final class DetailedView {
         String nowStr = s.tempReported ? Fmt.temp(s.tempC, f) : "—";
         defaultReadout = Lang.s(R.string.temp_now) + " " + nowStr + " · "
                 + Lang.s(R.string.temp_max) + " " + Fmt.temp(s.todayMaxC, f);
-        show(chartReadout, defaultReadout);
-        chartReadout.setTextColor(defaultReadoutColor);
+        if (!userScrubbing) {
+            show(chartReadout, defaultReadout);
+            chartReadout.setTextColor(defaultReadoutColor);
+        }
         String t35 = Fmt.temp(35.0, f);
         String t40 = Fmt.temp(40.0, f);
         show(legendLeft, thermalRange == 0
@@ -1041,7 +1063,7 @@ final class DetailedView {
             CharSequence r1 = d.totalTempMs30d > 0 ? pair(Fmt.duration(d.over43Ms30d),
                     Fmt.pct(d.over43Ms30d * 100.0 / d.totalTempMs30d, 1)) : "—";
             String r2 = Lang.s(R.string.dm_cadence_val, f ? Fmt.num(1.8, 1) + "°F" : "1°C");
-            String r3 = Fmt.duration(d.todaySpanMs);
+            String r3 = d.todaySpanMs > 0 ? Fmt.duration(d.todaySpanMs) : "—";
             String key = "th2|" + f + "|" + r0 + "|" + r1 + "|" + r2 + "|" + r3;
             if (!key.equals(accBodyKey[2])) {
                 accBodyKey[2] = key;
@@ -1159,6 +1181,13 @@ final class DetailedView {
         return val;
     }
 
+    private void addNoteRow(LinearLayout parent, String text, int color) {
+        addTopHairline(parent);
+        TextView note = Ui.text(ctx, text, 11, color, Ui.REGULAR);
+        note.setPadding(Ui.dp(ctx, 13), Ui.dp(ctx, 5), Ui.dp(ctx, 13), Ui.dp(ctx, 5));
+        parent.addView(note, Ui.matchWrap());
+    }
+
     private void addZoneStatRow(LinearLayout parent, int dotColor, String label, CharSequence value, int valColor) {
         addTopHairline(parent);
         LinearLayout r = Ui.horizontal(ctx);
@@ -1170,11 +1199,15 @@ final class DetailedView {
         r.addView(dot, dLp);
         TextView lbl = Ui.text(ctx, label, 12, Ui.TEXT2, Ui.REGULAR);
         lbl.setSingleLine(true);
+        lbl.setEllipsize(TextUtils.TruncateAt.END);
         r.addView(lbl, Ui.weight(1f));
         TextView val = Ui.tabular(Ui.text(ctx, "", 12, valColor, Ui.MEDIUM));
         val.setText(value);
         val.setGravity(Gravity.END);
-        r.addView(val, wrap());
+        val.setSingleLine(true);
+        LinearLayout.LayoutParams vlp = wrap();
+        vlp.setMarginStart(Ui.dp(ctx, 10));
+        r.addView(val, vlp);
         parent.addView(r, Ui.matchWrap());
     }
 
@@ -1228,16 +1261,20 @@ final class DetailedView {
         TextView left = Ui.tabular(Ui.text(ctx, "", 11.5f, Ui.TEXT, Ui.MEDIUM));
         left.setText(pair(dateStr, ch.startLevel + "→" + ch.endLevel + "%"));
         left.setSingleLine(true);
+        left.setEllipsize(TextUtils.TruncateAt.END);
         r.addView(left, Ui.weight(1f));
 
         String midDur = ch.fullMs > 0 ? Fmt.duration(ch.fullMs) : Fmt.duration(ch.durMs);
         TextView mid = Ui.tabular(Ui.text(ctx, midDur, 11.5f, Ui.TEXT2, Ui.REGULAR));
+        mid.setSingleLine(true);
         LinearLayout.LayoutParams mlp = wrap();
+        mlp.setMarginStart(Ui.dp(ctx, 8));
         mlp.setMarginEnd(Ui.dp(ctx, 10));
         r.addView(mid, mlp);
 
         String capTxt = valid && ch.capacity > 0 ? Fmt.mah(ch.capacity) : "—";
         TextView right = Ui.tabular(Ui.text(ctx, capTxt, 11.5f, valid ? Ui.ACCENT : Ui.TEXT3, Ui.MEDIUM));
+        right.setSingleLine(true);
         r.addView(right, wrap());
         parent.addView(r, Ui.matchWrap());
     }
@@ -1321,6 +1358,25 @@ final class DetailedView {
         }
         return f ? Lang.s(R.string.dm_pts_per_f, Fmt.num(s.trendPerDegree / 1.8, 2))
                 : Lang.s(R.string.dm_pts_per_c, Fmt.num(s.trendPerDegree, 2));
+    }
+
+    private static String formatSignedPct(double fraction) {
+        if (Double.isNaN(fraction) || Double.isInfinite(fraction)) {
+            return "—";
+        }
+        double pct = fraction * 100.0;
+        if (Math.abs(pct) < 0.05) {
+            return Fmt.pct(0, 1);
+        }
+        return (pct > 0 ? "+" : "−") + Fmt.pct(Math.abs(pct), 1);
+    }
+
+    private static String formatSlopeYr(double slopePerDay) {
+        double yr = slopePerDay * 365.0;
+        if (Math.abs(yr) < 0.05) {
+            return Lang.s(R.string.dm_pts_yr, Fmt.num(0, 1));
+        }
+        return Lang.s(R.string.dm_pts_yr, (yr > 0 ? "+" : "−") + Fmt.num(Math.abs(yr), 1));
     }
 
     private static CharSequence pair(String primary, String secondary) {

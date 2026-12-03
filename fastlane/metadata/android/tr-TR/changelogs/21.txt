@@ -1,3 +1,3 @@
 - Anlık güç (liveWatts) okumasındaki mW/W ölçekleme hatası düzeltildi.
 - F-Droid için Linux derleme betiği (build.sh) ve Fastlane mağaza meta verileri eklendi.
-- 4 sekmeli Detaylı Mod, %100'e ulaşma ve ortalama 0→100 şarj metrikleri, kalibreli sağlık/ekran süresi güveni ve tam CSV/JSON dışa aktarımı dahildir.
+- 4 sekmeli OLED kontrol paneli, %100'e ulaşma ve ortalama 0→100 şarj metrikleri, kalibreli sağlık/ekran süresi güveni ve tam CSV/JSON dışa aktarımı dahildir.

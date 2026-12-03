@@ -20,7 +20,6 @@ final class Settings {
     private static final String RATED_CYCLES = "rated_cycles";
     private static final String DESIGN_OVERRIDE = "design_override";
     private static final String TEMP_UNIT = "temp_unit";
-    private static final String DETAILED_MODE = "detailed_mode";
 
     private final SharedPreferences prefs;
 
@@ -101,14 +100,6 @@ final class Settings {
 
     void setTempUnit(int unit) {
         prefs.edit().putInt(TEMP_UNIT, unit == TEMP_F ? TEMP_F : TEMP_C).apply();
-    }
-
-    boolean detailedMode() {
-        return prefs.getBoolean(DETAILED_MODE, false);
-    }
-
-    void setDetailedMode(boolean enabled) {
-        prefs.edit().putBoolean(DETAILED_MODE, enabled).apply();
     }
 
     /** Clears every preference except the chosen language, which is how the user reads the app. */

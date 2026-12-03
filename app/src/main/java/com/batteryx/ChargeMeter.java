@@ -60,6 +60,8 @@ final class ChargeMeter {
     boolean pauseSplitPending;
     /** Most recent displayed level seen, used to seed a fresh run after a pause. */
     private int currentLevel;
+    /** Timestamp of the latest usable integrate() call so account() preserves fresh post-stall anchors. */
+    private long lastIntegrateMark = -1;
 
     /** Increment of the most recent integrate or credit. */
     long addedMs;
@@ -75,6 +77,7 @@ final class ChargeMeter {
         lastMark = -1;
         lastActive = false;
         lastAddedMs = 0;
+        lastIntegrateMark = -1;
         stepFrom = level;
         currentLevel = level;
         edgeFrom = -1;
@@ -104,6 +107,7 @@ final class ChargeMeter {
         lastMark = -1;
         lastActive = false;
         lastAddedMs = 0;
+        lastIntegrateMark = -1;
     }
 
     /**
@@ -113,9 +117,20 @@ final class ChargeMeter {
     boolean integrate(long now, long ua, boolean usable) {
         boolean added = false;
         if (usable) {
+            if (lastMark >= 0 && !lastActive) {
+                // Recovering from a non-measuring interval (pause or net-drain stall): anchor cleanly at `now`
+                // without integrating across the stalled/sleep period.
+                acc.reset();
+            }
             added = acc.onTick(now, ua);
+            lastIntegrateMark = now;
         } else {
-            acc.skip(now);
+            if (lastMark >= 0 && !lastActive) {
+                acc.reset();
+            } else {
+                acc.skip(now);
+            }
+            lastIntegrateMark = -1;
         }
         take(added);
         return added;
@@ -166,7 +181,10 @@ final class ChargeMeter {
                 }
             }
         }
-        if (!measuring || (hadMark && !wasActive)) {
+        if (!measuring) {
+            acc.reset();
+            lastIntegrateMark = -1;
+        } else if (hadMark && !wasActive && lastIntegrateMark != now) {
             acc.skip(now);
         }
         lastAddedMs = 0;
@@ -178,7 +196,7 @@ final class ChargeMeter {
         }
     }
 
-    private void splitRun() {
+    void splitRun() {
         curFrom = -1;
         curFromMas = 0;
         curFromActiveMs = 0;
@@ -217,8 +235,11 @@ final class ChargeMeter {
             if (lastEdge > curFrom) {
                 int span = lastEdge - curFrom;
                 int bestSpan = edgeFrom >= 0 && edgeTo > edgeFrom ? edgeTo - edgeFrom : -1;
+                boolean sameRun = edgeFrom == curFrom
+                        && edgeFromActiveMs == curFromActiveMs
+                        && edgeFromMas == curFromMas;
                 boolean promote;
-                if (bestSpan < 0 || edgeFrom == curFrom) {
+                if (bestSpan < 0 || sameRun) {
                     promote = span > bestSpan;
                 } else {
                     long candActive = lastEdgeActiveMs - curFromActiveMs;

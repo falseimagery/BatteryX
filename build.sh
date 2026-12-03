@@ -36,8 +36,13 @@ trap 'rm -rf "$OUT"' EXIT
 mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex"
 
 "$BT/aapt2" compile --dir "$MAIN/res" -o "$OUT/res.zip"
-# Strip optional GitHub self-updater permissions so F-Droid builds remain 100% offline.
-grep -v -E 'android\.permission\.(INTERNET|REQUEST_INSTALL_PACKAGES)' "$MAIN/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
+# Strip optional GitHub self-updater permissions and receiver so F-Droid builds remain 100% offline.
+awk '
+    /android\.permission\.(INTERNET|REQUEST_INSTALL_PACKAGES|UPDATE_PACKAGES_WITHOUT_USER_ACTION)/ { next }
+    /<receiver/ { in_r = 1; buf = $0 "\n"; if ($0 ~ /\/>|<\/receiver>/) { if (buf !~ /UpdateReceiver/) printf "%s", buf; in_r = 0; buf = "" } next }
+    in_r { buf = buf $0 "\n"; if ($0 ~ /\/>|<\/receiver>/) { if (buf !~ /UpdateReceiver/) printf "%s", buf; in_r = 0; buf = "" } next }
+    { print }
+' "$MAIN/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
 "$BT/aapt2" link \
     -I "$ANDROID_JAR" \
     --manifest "$OUT/AndroidManifest.xml" \
@@ -55,9 +60,12 @@ jar cf "$OUT/classes.jar" -C "$OUT/classes" .
 
 cp "$OUT/base.apk" "$OUT/unaligned.apk"
 if [[ -x "$BT/aapt" ]]; then
-    (cd "$OUT/dex" && "$BT/aapt" add "$OUT/unaligned.apk" classes.dex >/dev/null)
+    (cd "$OUT/dex" && "$BT/aapt" add "../unaligned.apk" classes.dex >/dev/null)
+elif command -v zip >/dev/null 2>&1; then
+    (cd "$OUT/dex" && zip -q -u "../unaligned.apk" classes.dex)
 else
-    (cd "$OUT/dex" && zip -q -u "$OUT/unaligned.apk" classes.dex)
+    echo "Error: neither aapt nor zip is available to package classes.dex." >&2
+    exit 1
 fi
 
 "$BT/zipalign" -p -f 4 "$OUT/unaligned.apk" "$OUT_APK"

@@ -82,8 +82,11 @@ public class FmtTest {
         assertEquals("—", Fmt.ma(Double.NEGATIVE_INFINITY));
         assertEquals("—", Fmt.confidence(Double.NaN));
         assertEquals("—", Fmt.confidence(Double.POSITIVE_INFINITY));
+        assertEquals("0.0 %/h", Fmt.pctPerHour(-0.01, 1));
         Lang.useForTests(Lang.TR);
         assertEquals("-%5", Fmt.pct(-5.0, 0));
+        assertEquals("-%1,5/sa", Fmt.pctPerHour(-1.5, 1));
+        assertEquals("%0,0/sa", Fmt.pctPerHour(-0.01, 1));
         assertEquals("—", Fmt.pct(Double.NaN, 0));
     }
 }

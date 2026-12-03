@@ -359,7 +359,7 @@ final class Db extends SQLiteOpenHelper {
                     inRun = false;
                 } else {
                     // A charge or a restart between two segments leaves a gap: the next one starts a new run.
-                    if (!inRun || start - lastEnd > 60_000) {
+                    if (!inRun || Math.abs(start - lastEnd) > 60_000) {
                         a.runs++;
                     }
                     inRun = true;

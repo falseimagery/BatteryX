@@ -7,7 +7,6 @@
     <string name="back">Back</string>
     <string name="save">Save</string>
     <string name="cancel">Cancel</string>
-    <string name="ok">OK</string>
     <string name="unknown">Unknown</string>
     <string name="custom">(custom)</string>
     <string name="learning">Learning</string>
@@ -18,46 +17,22 @@
     </plurals>
 
     <!-- Main page -->
-    <string name="sot_left">Screen-on time left</string>
     <string name="status_charging">Charging</string>
     <string name="status_paused">Plugged in · paused</string>
     <string name="status_full">Full</string>
     <string name="status_plugged">Plugged in</string>
     <string name="to_full">~%1$s to full</string>
-    <string name="sot_confidence">%1$s sure (±%2$s)</string>
-    <string name="sec_drain">Drain</string>
     <string name="full_charge_sot">Full charge screen-on</string>
     <string name="screen_on_drain">Screen-on drain</string>
     <string name="standby_drain">Screen-off drain</string>
-    <string name="sec_battery">Battery</string>
     <string name="battery_health">Battery health</string>
-    <string name="confidence">Confidence (±%1$s)</string>
-    <string name="cycle_count">Cycle count</string>
-    <string name="health80_in">%1$s health in</string>
     <string name="reached">Reached</string>
-    <string name="sec_temperature">Temperature</string>
     <string name="temp_min">Min</string>
     <string name="temp_max">Max</string>
     <string name="temp_avg">Avg</string>
     <string name="temp_now">Now</string>
 
-    <!-- Detail dialogs -->
-    <string name="detail_sot_conf_title">Screen-on confidence</string>
-    <string name="detail_sot_conf_body">Replayed %1$d past predictions (%2$d independent checks). %3$s landed within ±%4$s of actual screen-on duration (smoothed to %5$s).</string>
-    <string name="detail_full_sot_body">Pure continuous screen-on time from 100%% to 0%% at your %1$s screen-on rate, excluding standby drain.</string>
-    <string name="detail_on_drain_body">Method: %1$s over %2$s (%3$s screen-on).\nConversion: %4$s per 1%% (%5$s).</string>
-    <string name="detail_off_drain_body">Measured from %1$s over %2$s screen-off.\nDeep sleep share: %3$s.</string>
-    <string name="detail_health_body">%1$s vs. %2$s design capacity.\nPooled from %3$d valid charges (≥%4$s gain) in the last %5$s; %6$d outliers rejected.</string>
-    <string name="detail_health_learning">Waiting for a clean charge of at least %1$s with ≥98%% measurement coverage.</string>
-    <string name="detail_health_dual_cell">\n\nDual-cell (2S) pack detected (%1$s V). If health reads near half, set your cell capacity in Settings.</string>
-    <string name="detail_health_conf_body">Random error: ±%1$s pts (%2$d charges).\nSystematic error: ±%3$s pts (1%% sensor gain + discharge cross-check).\nCharge vs. discharge difference: %4$s.</string>
-    <string name="detail_health_conf_waiting" formatted="false">Confidence appears once both a valid charge and enough measured discharge (≥10%) exist to cross-check the sensor.</string>
-    <string name="detail_cycles_hw">Reported by Android battery service (%1$d full cycles).\nBatteryX tracked %2$s cycles since install (%3$s/day).</string>
-    <string name="detail_cycles_app">BatteryX has tracked %1$s full charge cycles since install (%2$s/day).</string>
-    <string name="detail_to80_trend">Projected from your measured health trend (%1$d charges over %2$s, %3$s pts/yr).</string>
-    <string name="detail_to80_rated">Projected at rated pace (%1$d cycles to 80%% + 2.5%%/yr calendar ageing) at %2$s cycles/day. Switches to measured wear automatically once clear.</string>
-    <string name="detail_to80_waiting">Needs measured battery health and at least 1 day of usage history.</string>
-    <string name="detail_temp_body">Time-weighted average since midnight (00:00).\nLogged every minute and on ≥%1$s changes.</string>
+    <!-- Conversion sources -->
     <string name="src_discharge">measured discharge</string>
     <string name="src_health">measured health</string>
     <string name="src_gauge">fuel gauge</string>
@@ -66,9 +41,6 @@
 
     <!-- Settings -->
     <string name="general">General</string>
-    <string name="detailed_mode">Detailed mode</string>
-    <string name="on">On</string>
-    <string name="off">Off</string>
     <string name="language">Language</string>
     <string name="temp_unit">Temperature unit</string>
     <string name="screen_on_time">Screen-on time</string>
@@ -124,7 +96,7 @@
     <string name="ch_service">Background measurement</string>
     <string name="n_measuring">BatteryX is measuring</string>
 
-    <!-- Detailed mode -->
+    <!-- Dashboard -->
     <string name="dm_sot_short">SoT left</string>
     <string name="dm_sure_short">%1$s sure</string>
     <string name="dm_tab_overview">Overview</string>
@@ -137,6 +109,7 @@
     <string name="dm_chart_thermal">Thermal Timeline</string>
     <string name="dm_collecting">Collecting history…</string>
     <string name="dm_no_charges">Waiting for first recorded charge…</string>
+    <string name="dm_no_charges_range">No charges in this range</string>
     <string name="dm_no_curve">No charge curve samples</string>
     <string name="dm_scrub_hint">Drag to inspect</string>
     <string name="dm_kpi_full_sot">Full SoT</string>
@@ -213,6 +186,7 @@
     <string name="dm_untrusted">Untrusted</string>
     <string name="dm_single_cell">1S cell</string>
     <string name="dm_dual_cell">2S dual-cell</string>
+    <string name="dm_dual_cell_hint" formatted="false">Dual-cell (2S) pack — set cell capacity in Settings if health reads ~50%</string>
     <string name="dm_trend_basis">Measured trend</string>
     <string name="dm_rated_basis">Rated pace</string>
     <string name="dm_cadence_val">1 min + ≥%1$s step</string>

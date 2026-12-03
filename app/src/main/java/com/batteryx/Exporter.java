@@ -70,8 +70,9 @@ final class Exporter {
                     + " CASE WHEN capacity > 0 AND NOT (edge_active_ms < 0 AND active_ms > 0 AND covered_ms < "
                     + Double.toString(Calc.MIN_COVERAGE) + " * active_ms) THEN capacity END AS capacity_mah,"
                     + " full_detected,"
-                    + " COALESCE(temp_c, (SELECT AVG(deci) / 10.0 FROM charge_samples s"
-                    + " WHERE s.charge_start = charges.start AND s.level < charges.end_level)) AS charging_temp_c"
+                    + " COALESCE(temp_c, CASE WHEN EXISTS (SELECT 1 FROM temps) THEN"
+                    + " (SELECT AVG(deci) / 10.0 FROM charge_samples s"
+                    + " WHERE s.charge_start = charges.start AND s.level < charges.end_level) END) AS charging_temp_c"
                     + " FROM charges ORDER BY start, id");
             table(zip, w, engine.db, "charge_samples.csv", "SELECT charge_start AS charge_start_ms, ts AS ts_ms,"
                     + " " + iso("ts") + " AS time_local, level, ma, mv, deci / 10.0 AS temp_c,"

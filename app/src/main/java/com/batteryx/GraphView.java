@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Custom high-DPI OLED chart view for Detailed Mode with monotone-safe smooth curves, cached gradient fills,
+ * Custom high-DPI OLED chart view for the dashboard with monotone-safe smooth curves, cached gradient fills,
  * scatter/trend fits, min-max thermal range capsules, and zero-allocation 60fps touch scrubbing.
  */
 final class GraphView extends View {
@@ -190,7 +190,7 @@ final class GraphView extends View {
         this.healthRangeDays = healthRangeDays;
         this.chargeSeries = chargeSeries;
         this.thermal30d = thermal30d;
-        if ((modeChanged || cfgChanged) && scrubbing) {
+        if ((modeChanged || cfgChanged || (dataChanged && mode == MODE_CHARGE_CURVE)) && scrubbing) {
             scrubbing = false;
             notifyScrub(null);
         }
@@ -323,7 +323,7 @@ final class GraphView extends View {
         for (int pct : LEVEL_GRID) {
             float y = padT + (1f - pct / 100f) * plotH;
             c.drawLine(padL, y, w - padR, y, gridPaint);
-            c.drawText(pct + "%", padL - dp(4), y + dp(3), axisPaint);
+            c.drawText(Fmt.pct(pct), padL - dp(4), y + dp(3), axisPaint);
         }
 
         ensureFloatBufs(n);
@@ -348,7 +348,7 @@ final class GraphView extends View {
 
         // X-axis time ticks
         SimpleDateFormat hm = getHmFormat();
-        drawTimeTicks(c, padL, plotW, h - dp(3), t0, t1, hm);
+        drawTimeTicks(c, padL, plotW, h - dp(3), t0, t0 + span, hm);
 
         if (scrubbing) {
             int idx = nearestX(xs, n, scrubX);
@@ -520,7 +520,8 @@ final class GraphView extends View {
         }
         int n = healthPtsBuf.size();
         if (n == 0) {
-            drawEmpty(c, w, h, Lang.s(R.string.dm_no_charges));
+            boolean hasAny = all != null && !all.isEmpty();
+            drawEmpty(c, w, h, Lang.s(hasAny ? R.string.dm_no_charges_range : R.string.dm_no_charges));
             return;
         }
 
@@ -531,7 +532,7 @@ final class GraphView extends View {
             return;
         }
 
-        double minY = 100, maxY = 0;
+        double minY = Double.MAX_VALUE, maxY = -Double.MAX_VALUE;
         for (int i = 0; i < n; i++) {
             double v = healthPtsBuf.get(i).healthPct;
             minY = Math.min(minY, v);
@@ -541,7 +542,7 @@ final class GraphView extends View {
             minY = Math.min(minY, snapshot.healthPct - 2.5);
             maxY = Math.max(maxY, snapshot.healthPct + 2.5);
         }
-        minY = Math.floor((minY - 2) / 5.0) * 5.0;
+        minY = Math.max(0.0, Math.floor((minY - 2) / 5.0) * 5.0);
         maxY = Math.ceil((maxY + 2) / 5.0) * 5.0;
         if (maxY - minY < 10) {
             minY = Math.max(0, minY - 5);
@@ -551,29 +552,33 @@ final class GraphView extends View {
         long tMin = healthPtsBuf.get(0).ts;
         long tMax = Math.max(data.nowWall, healthPtsBuf.get(n - 1).ts);
         long span = Math.max(86_400_000L, tMax - tMin);
-        long projEnd = tMax + Math.max(86_400_000L, span / 8);
-        long fullSpan = Math.max(86_400_000L, projEnd - tMin);
+        long tStart = tMax - span;
+        long projEnd = tMax + Math.max(3_600_000L, span / 8);
+        long fullSpan = Math.max(60_000L, projEnd - tStart);
 
         axisPaint.setTextAlign(Paint.Align.RIGHT);
         for (int i = 0; i <= 2; i++) {
             double v = maxY - (maxY - minY) * i / 2.0;
             float y = padT + (i / 2f) * plotH;
             c.drawLine(padL, y, w - padR, y, gridPaint);
-            c.drawText(Math.round(v) + "%", padL - dp(4), y + dp(3), axisPaint);
+            c.drawText(Fmt.pct((int) Math.round(v)), padL - dp(4), y + dp(3), axisPaint);
         }
+
+        float xNow = padL + (float) clamp((double) (tMax - tStart) / fullSpan, 0.0, 1.0) * plotW;
 
         // Trend line & ±SE ribbon when health is known
         if (snapshot != null && !Double.isNaN(snapshot.healthPct) && !Double.isInfinite(snapshot.healthPct)) {
-            double slope = !Double.isNaN(snapshot.trendSlopePerDay) && !Double.isInfinite(snapshot.trendSlopePerDay)
-                    ? snapshot.trendSlopePerDay : 0;
+            boolean reliableSlope = snapshot.trendPoints >= 3 && !Double.isNaN(snapshot.trendSpanDays)
+                    && snapshot.trendSpanDays >= 14.0 && !Double.isNaN(snapshot.trendSlopePerDay)
+                    && !Double.isInfinite(snapshot.trendSlopePerDay);
+            double slope = reliableSlope ? snapshot.trendSlopePerDay : 0;
             double se = !Double.isNaN(snapshot.healthSePct) && !Double.isInfinite(snapshot.healthSePct)
                     ? snapshot.healthSePct : 1.5;
             double yNow = snapshot.healthPct;
-            double yStart = yNow - slope * ((tMax - tMin) / 86_400_000.0);
+            double yStart = yNow - slope * (span / 86_400_000.0);
             double yProj = yNow + slope * ((projEnd - tMax) / 86_400_000.0);
 
             float xStart = padL;
-            float xNow = padL + (float) clamp((double) (tMax - tMin) / fullSpan, 0.0, 1.0) * plotW;
             float xProj = w - padR;
 
             float pyStart = yOf(yStart, minY, maxY, padT, plotH);
@@ -605,7 +610,7 @@ final class GraphView extends View {
         float[] ys = bufY;
         for (int i = 0; i < n; i++) {
             DetailedData.HealthPoint p = healthPtsBuf.get(i);
-            xs[i] = padL + (float) clamp((double) (p.ts - tMin) / fullSpan, 0.0, 1.0) * plotW;
+            xs[i] = padL + (float) clamp((double) (p.ts - tStart) / fullSpan, 0.0, 1.0) * plotW;
             ys[i] = yOf(p.healthPct, minY, maxY, padT, plotH);
             if (p.outlier) {
                 fillPaint.setColor(Ui.BG);
@@ -624,11 +629,17 @@ final class GraphView extends View {
 
         String firstLbl = healthPtsBuf.get(0).dateLabel;
         String lastLbl = healthPtsBuf.get(n - 1).dateLabel;
-        axisPaint.setTextAlign(Paint.Align.LEFT);
-        c.drawText(firstLbl, padL, h - dp(3), axisPaint);
-        if (n > 1 && !firstLbl.equals(lastLbl)) {
-            axisPaint.setTextAlign(Paint.Align.RIGHT);
-            c.drawText(lastLbl, w - padR, h - dp(3), axisPaint);
+        if (n == 1) {
+            axisPaint.setTextAlign(Paint.Align.CENTER);
+            c.drawText(firstLbl, clampF(xs[0], padL + dp(18), w - padR - dp(18)), h - dp(3), axisPaint);
+        } else {
+            axisPaint.setTextAlign(Paint.Align.LEFT);
+            c.drawText(firstLbl, padL, h - dp(3), axisPaint);
+            float xLast = Math.min(w - padR, Math.max(xs[n - 1], xNow));
+            if (!firstLbl.equals(lastLbl) && xLast - padL > dp(44)) {
+                axisPaint.setTextAlign(Paint.Align.RIGHT);
+                c.drawText(lastLbl, xLast, h - dp(3), axisPaint);
+            }
         }
 
         if (scrubbing) {
@@ -657,7 +668,7 @@ final class GraphView extends View {
             return;
         }
         float padL = (chargeSeries == SERIES_TEMP && fahrenheit) ? dp(34) : dp(30);
-        float padR = dp(26), padT = dp(8), padB = dp(16);
+        float padR = dp(28), padT = dp(8), padB = dp(16);
         float plotW = w - padL - padR;
         float plotH = h - padT - padB;
         if (plotW <= 0 || plotH <= 0) {
@@ -728,8 +739,8 @@ final class GraphView extends View {
         }
         // Right axis: 100% / 0%
         axisPaint.setTextAlign(Paint.Align.LEFT);
-        c.drawText("100%", w - padR + dp(3), padT + dp(4), axisPaint);
-        c.drawText("0%", w - padR + dp(3), padT + plotH, axisPaint);
+        c.drawText(Fmt.pct(100), w - padR + dp(3), padT + dp(4), axisPaint);
+        c.drawText(Fmt.pct(0), w - padR + dp(3), padT + plotH, axisPaint);
 
         float[] xs = bufX;
         float[] ys = bufY;
@@ -865,7 +876,7 @@ final class GraphView extends View {
         linePaint.setShader(null);
 
         SimpleDateFormat hm = getHmFormat();
-        drawTimeTicks(c, padL, plotW, h - dp(3), t0, t1, hm);
+        drawTimeTicks(c, padL, plotW, h - dp(3), t0, t0 + span, hm);
 
         if (scrubbing) {
             int idx = nearestX(xs, n, scrubX);

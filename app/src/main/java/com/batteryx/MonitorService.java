@@ -144,15 +144,29 @@ public final class MonitorService extends Service {
         }
     }
 
+    private boolean receiverRegistered;
+
+    private boolean promoteToForeground() {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        Notification placeholder = buildPlaceholder(this, nm);
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(ID_ONGOING, placeholder, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(ID_ONGOING, placeholder);
+            }
+            return true;
+        } catch (RuntimeException e) {
+            stopSelf();
+            return false;
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
-        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        Notification placeholder = buildPlaceholder(this, nm);
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(ID_ONGOING, placeholder, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(ID_ONGOING, placeholder);
+        if (!promoteToForeground()) {
+            return;
         }
         engine = Engine.get(this);
         screen = new ScreenState(this);
@@ -167,6 +181,9 @@ public final class MonitorService extends Service {
         thread = new HandlerThread("batteryx-monitor");
         thread.start();
         handler = new Handler(thread.getLooper());
+        synchronized (wakeLockGuard) {
+            running = true;
+        }
         IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
         filter.addAction(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_SCREEN_OFF);
@@ -177,12 +194,10 @@ public final class MonitorService extends Service {
         } else {
             registerReceiver(receiver, filter, null, handler);
         }
+        receiverRegistered = true;
         displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         if (displayManager != null) {
             displayManager.registerDisplayListener(displayListener, handler);
-        }
-        synchronized (wakeLockGuard) {
-            running = true;
         }
         updateWakeLock(true, engine.measuringCharge());
         handler.post(tick);
@@ -190,6 +205,9 @@ public final class MonitorService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (!promoteToForeground()) {
+            return START_NOT_STICKY;
+        }
         return START_STICKY;
     }
 
@@ -204,10 +222,23 @@ public final class MonitorService extends Service {
         if (displayManager != null) {
             displayManager.unregisterDisplayListener(displayListener);
         }
-        unregisterReceiver(receiver);
-        handler.removeCallbacksAndMessages(null);
-        thread.quitSafely();
-        engine.persist();
+        if (receiverRegistered) {
+            receiverRegistered = false;
+            try {
+                unregisterReceiver(receiver);
+            } catch (IllegalArgumentException ignored) {
+                // Already unregistered.
+            }
+        }
+        if (handler != null) {
+            handler.removeCallbacksAndMessages(null);
+        }
+        if (thread != null) {
+            thread.quitSafely();
+        }
+        if (engine != null) {
+            engine.persist();
+        }
         super.onDestroy();
     }
 

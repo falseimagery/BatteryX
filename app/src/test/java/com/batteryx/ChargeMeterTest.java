@@ -220,4 +220,117 @@ public class ChargeMeterTest {
         assertEquals(49, m.edgeTo);
         assertEquals(CAPACITY, m.capacity(DESIGN), CAPACITY * 1e-6);
     }
+
+    @Test
+    public void netDrainStallRecoveryInjectsZeroPhantomChargeAndPreservesAnchor() {
+        // Charge 20% -> 40% at 2 A, hit a 30 s net-drain stall (measuring=false, no integrate ticks during stall),
+        // then recover directly with integrate() + account(true). Must add zero phantom charge across the 30 s stall
+        // AND keep the fresh anchor so the next 5 s tick integrates cleanly.
+        ChargeMeter m = new ChargeMeter();
+        m.start(20);
+        long t = 0;
+        for (int pct = 21; pct <= 40; pct++) {
+            for (int step = 0; step < 15; step++) {
+                t += 5000;
+                m.integrate(t, 2_000_000, true);
+                m.account(t, true);
+            }
+            m.credit(t);
+            m.account(t, true);
+            m.level(pct);
+        }
+        // Enter net-drain stall (emaMa < 0 -> measuring = false)
+        m.account(t, false);
+        double masBeforeStall = m.mas;
+
+        // 30 s stall (< 60 s MAX_GAP_MS)
+        t += 30_000;
+        // First tick back at +2 A (Engine calls integrate before account on stall recovery)
+        m.integrate(t, 2_000_000, true);
+        m.account(t, true);
+        assertEquals(masBeforeStall, m.mas, 1e-9);
+
+        // Next tick 5 s later MUST integrate the 5 s at 2 A (anchor was preserved, not wiped by account(true))
+        t += 5000;
+        m.integrate(t, 2_000_000, true);
+        m.account(t, true);
+        assertEquals(masBeforeStall + 2000.0 * 5.0, m.mas, 1e-6);
+
+        // Finish charging 40% -> 70% at 2 A (remaining 14 steps of 5 s for 41%, then 42%..70%)
+        for (int step = 1; step < 15; step++) {
+            t += 5000;
+            m.integrate(t, 2_000_000, true);
+            m.account(t, true);
+        }
+        m.credit(t);
+        m.account(t, true);
+        m.level(41);
+        for (int pct = 42; pct <= 70; pct++) {
+            for (int step = 0; step < 15; step++) {
+                t += 5000;
+                m.integrate(t, 2_000_000, true);
+                m.account(t, true);
+            }
+            m.credit(t);
+            m.account(t, true);
+            m.level(pct);
+        }
+        assertEquals(22, m.edgeFrom);
+        assertEquals(69, m.edgeTo);
+        assertEquals(1.0, m.edgeCoverage(), 1e-9);
+        assertEquals(CAPACITY, m.capacity(DESIGN), CAPACITY * 1e-6);
+    }
+
+    @Test
+    public void sameStartPercentLowCoverageRunDoesNotOverwriteEarlierValidRun() {
+        // Run 1: clean 20% -> 40% (edgeFrom=22, edgeTo=39, 100% coverage).
+        ChargeMeter m = new ChargeMeter();
+        long t = 0;
+        m.start(20);
+        m.integrate(t, 2_000_000, true);
+        m.account(t, true);
+        for (int pct = 21; pct <= 40; pct++) {
+            for (int step = 0; step < 15; step++) {
+                t += 5000;
+                m.integrate(t, 2_000_000, true);
+                m.account(t, true);
+            }
+            m.credit(t);
+            m.account(t, true);
+            m.level(pct);
+        }
+        assertEquals(22, m.edgeFrom);
+        assertEquals(39, m.edgeTo);
+        assertEquals(CAPACITY, m.capacity(DESIGN), CAPACITY * 1e-6);
+
+        // Split run after pause where level drained back down to 20%, then Run 2 starts at 20% too (curFrom=22!)
+        m.account(t, false);
+        t += 5 * 60_000L;
+        m.splitRun();
+        m.level(20);
+        m.integrate(t, 2_000_000, true);
+        m.account(t, true);
+
+        // Run 2 climbs 20% -> 60% (wider span, same edgeFrom=22!) but suffers a 5-min gap at 30% (< 98% coverage
+        // before it ever reaches Run 1's span).
+        for (int pct = 21; pct <= 60; pct++) {
+            if (pct == 30) {
+                t += 5 * 60_000L;
+                m.integrate(t, 2_000_000, true);
+                m.account(t, true);
+            }
+            for (int step = 0; step < 15; step++) {
+                t += 5000;
+                m.integrate(t, 2_000_000, true);
+                m.account(t, true);
+            }
+            m.credit(t);
+            m.account(t, true);
+            m.level(pct);
+        }
+        // Run 1 MUST remain preserved even though Run 2 shared edgeFrom == 22.
+        assertEquals(22, m.edgeFrom);
+        assertEquals(39, m.edgeTo);
+        assertEquals(CAPACITY, m.capacity(DESIGN), CAPACITY * 1e-6);
+    }
 }

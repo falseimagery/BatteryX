@@ -232,30 +232,6 @@ final class Ui {
         v.setClickable(true);
     }
 
-    /** Label on the left, tabular value on the right inside a card; tappable when given a listener. */
-    static TextView cardRow(Context c, LinearLayout card, String label, boolean last, View.OnClickListener onClick) {
-        LinearLayout r = horizontal(c);
-        r.setMinimumHeight(dp(c, 45));
-        int hPad = dp(c, 16);
-        r.setPadding(hPad, 0, hPad, 0);
-        r.addView(text(c, label, 14.5f, TEXT2, REGULAR), weight(1f));
-        TextView value = tabular(text(c, "—", 14.5f, TEXT, MEDIUM));
-        value.setGravity(Gravity.END);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMarginStart(dp(c, 12));
-        r.addView(value, lp);
-        if (onClick != null) {
-            pressable(r, 0);
-            r.setOnClickListener(onClick);
-        }
-        card.addView(r, matchWrap());
-        if (!last) {
-            cardDivider(c, card);
-        }
-        return value;
-    }
-
     static AlertDialog.Builder dialog(Context c) {
         return new AlertDialog.Builder(c, android.R.style.Theme_DeviceDefault_Dialog_Alert);
     }

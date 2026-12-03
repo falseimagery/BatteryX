@@ -22,7 +22,7 @@
 
 - **Ultra-lightweight & self-contained:** Written in plain Android Java with zero external runtime dependencies. Everything runs locally on your device—internet access is only used when you manually tap **Check for updates** in Settings.
 - **One-tap in-app updater:** Check for new GitHub Releases right inside Settings, preview the changelog, and update in-place with SHA-256 verification without manually downloading from a browser.
-- **Two tailored views:** Switch between a glanceable, single-screen **Classic Mode** (no scrolling) and a 4-tab **Detailed Mode** with interactive, touch-scrubbable charts.
+- **4-tab OLED dashboard:** Compact, single-screen-fitted **Overview**, **Health**, **Charges**, and **Thermal** tabs with interactive, touch-scrubbable charts and collapsible diagnostic cards.
 - **Honest confidence scores:** Both screen-on time and battery health include calibrated confidence numbers that tell you how reliable each estimate actually is—and wait until enough real data exists rather than guessing.
 - **Zero standby penalty:** Uses a CPU wake lock only while actively measuring a charge session; unplugged standby lets the phone enter deep sleep normally.
 - **Complete local data export:** Export every recorded event, charge curve, discharge segment, and temperature reading as a clean ZIP archive of CSV files and `summary.json`.
@@ -30,22 +30,9 @@
 
 ---
 
-## Interface Modes
+## Dashboard Tabs
 
-### Classic Mode (Default)
-
-Everything fits cleanly on one screen with zero scrolling:
-
-- **Top summary:** Remaining continuous screen-on time (`Screen-on time left`), live battery percentage, live current/power, and estimated time to 100% while charging (or screen-on confidence once enough history is gathered).
-- **Drain:** Full-charge continuous screen-on time (`100% → 0%`), screen-on drain rate (`%/h` and `mA`), and screen-off standby drain (`%/h` and `mA`).
-- **Battery:** Measured battery health (`%` and `mAh`), health confidence (`±2%`), cycle count, and projected time until 80% health.
-- **Temperature:** Today's time-weighted minimum, average, maximum, and live battery temperature.
-
-Tapping any metric opens a plain-language detail dialog explaining how that exact number was calculated from your device's measurements.
-
-### Detailed Mode
-
-Enable **Detailed mode** in Settings for a compact 4-tab dashboard with interactive touch-scrubbable charts (drag across any graph to inspect exact timestamps and values) and collapsible diagnostic cards:
+Everything lives inside a compact, pure-AMOLED 4-tab dashboard with interactive touch-scrubbable charts (drag across any graph to inspect exact timestamps and values) and collapsible diagnostic cards:
 
 1. **Overview**
    - Switchable **24H Battery Level & Screen-On Timeline** and **14D Daily Screen-On Time** bar chart.
@@ -120,7 +107,7 @@ Open **Settings → Export all logs** to save a timestamped ZIP archive (`Batter
 
 ## Settings
 
-- **General:** Detailed mode toggle, Language (`English` / `Türkçe`), Temperature unit (`°C` / `°F`).
+- **General:** Language (`English` / `Türkçe`), Temperature unit (`°C` / `°F`).
 - **Screen-on time:** Calculation method (`Measured current` or `Battery % drop`), Data window.
 - **Battery:** Health window, Minimum charge gain, Rated cycles to 80%, Custom design capacity (with auto-detection).
 - **Device:** Current sensor status & recalibration, Battery optimization shortcut (for reliable background measurement), and **Check for updates** (manual one-tap GitHub Releases updater).
@@ -132,7 +119,7 @@ Open **Settings → Export all logs** to save a timestamped ZIP archive (`Batter
 
 All battery measurements, statistics, and history stay **100% local on your device** in a private SQLite database (`android:allowBackup="false"`). BatteryX has zero ads, zero analytics, and zero background network activity.
 
-You do **not** need an internet connection to use BatteryX—the GitHub release APK only uses `INTERNET` and `REQUEST_INSTALL_PACKAGES` when you manually tap **Settings → Check for updates** to check GitHub Releases, verify the APK's SHA-256 digest, and install an update directly in-app. *(F-Droid builds compiled with [build.sh](build.sh) automatically strip both updater permissions for a purely offline build.)*
+You do **not** need an internet connection to use BatteryX—the GitHub release APK only uses `INTERNET`, `REQUEST_INSTALL_PACKAGES`, and `UPDATE_PACKAGES_WITHOUT_USER_ACTION` when you manually tap **Settings → Check for updates** to check GitHub Releases, verify the APK's SHA-256 digest, and install an update directly in-app. *(F-Droid builds compiled with [build.sh](build.sh) automatically strip all updater permissions and the update receiver for a purely offline build.)*
 
 Permissions declared in [AndroidManifest.xml](app/src/main/AndroidManifest.xml):
 
@@ -142,7 +129,7 @@ Permissions declared in [AndroidManifest.xml](app/src/main/AndroidManifest.xml):
 | `RECEIVE_BOOT_COMPLETED` | Automatically resumes measurement after a device reboot or app update |
 | `WAKE_LOCK` | Held only while actively measuring a charging session; never held during unplugged standby |
 | `INTERNET` *(GitHub build only)* | Used **only** when you manually tap *Check for updates* to fetch the latest GitHub Release (never in the background) |
-| `REQUEST_INSTALL_PACKAGES` *(GitHub build only)* | Hands the SHA-256-verified update APK to Android's native installer when you tap *Update* |
+| `REQUEST_INSTALL_PACKAGES` / `UPDATE_PACKAGES_WITHOUT_USER_ACTION` *(GitHub build only)* | Hands the SHA-256-verified update APK to Android's native installer when you tap *Update* |
 
 ---
 
@@ -195,8 +182,8 @@ ANDROID_HOME=/path/to/android-sdk bash ./build.sh
 app/src/main/
   AndroidManifest.xml
   java/com/batteryx/
-    MainActivity.java       Classic mode UI and mode host
-    DetailedView.java       Detailed mode 4-tab UI and collapsible cards
+    MainActivity.java       Main activity hosting the 4-tab dashboard
+    DetailedView.java       4-tab OLED dashboard UI and collapsible cards
     GraphView.java          Custom Canvas charts with touch scrubbing
     DetailedData.java       Cached time-series and analytics aggregation
     SettingsActivity.java   Settings screen, export trigger, and sensor calibration

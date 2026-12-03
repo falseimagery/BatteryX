@@ -167,6 +167,69 @@ public class DetailedDataTest {
         assertEquals(500, DetailedData.downsample(src, 1).size());
     }
 
+    // ---------------------------------------------------------------- midnight splitting & today thermal span
+
+    @Test
+    public void buildDailyBarsSplitsSegmentCrossingMidnight() {
+        long day0 = 1_700_000_000_000L;
+        long day1 = day0 + 24 * HOUR;
+        long[] days = {day0, day1};
+
+        // 2-hour screen-on segment from 23:00 on day0 to 01:00 on day1 (1h in each day)
+        Db.Segment seg = new Db.Segment();
+        seg.screenOn = true;
+        seg.end = day1 + HOUR;
+        seg.durMs = 2 * HOUR;
+        seg.ms = 2 * HOUR;
+        seg.mas = 600.0 * 7200.0; // 1200 mAh total -> 600 mAh/day
+        seg.pct = -20;            // 20% total -> 10%/day
+
+        DetailedData holder = new DetailedData();
+        List<DetailedData.DailyBar> bars = DetailedData.buildDailyBars(
+                holder, Collections.singletonList(seg), days, 50.0, true, false);
+        assertEquals(2, bars.size());
+        assertEquals(1.0, bars.get(0).sotHours, 1e-6);
+        assertEquals(1.0, bars.get(1).sotHours, 1e-6);
+        assertEquals(12.0, bars.get(0).drainPctPerHour, 1e-6);
+        assertEquals(12.0, bars.get(1).drainPctPerHour, 1e-6);
+    }
+
+    @Test
+    public void thermalTodaySpanCountsMeasuredCoverageAndExcludesLongGaps() {
+        long todayStart = 1_700_086_400_000L;
+        long now = todayStart + 10 * HOUR;
+
+        List<Db.TempSample> samples = new ArrayList<>();
+        // Sample 5 min before midnight, next sample 5 min after midnight (<= 10m gap -> 5m carry-in today)
+        Db.TempSample s0 = new Db.TempSample();
+        s0.ts = todayStart - 5 * MIN;
+        s0.tempC = 30.0;
+        samples.add(s0);
+
+        // Sample at 00:05, then huge 8-hour gap until 08:05 -> capped at Db.TEMP_GAP_MS (90 min)
+        Db.TempSample s1 = new Db.TempSample();
+        s1.ts = todayStart + 5 * MIN;
+        s1.tempC = 31.0;
+        samples.add(s1);
+
+        // Sample at 08:05, then 1h 52m gap until 09:57 -> capped at Db.TEMP_GAP_MS (90 min)
+        Db.TempSample s2 = new Db.TempSample();
+        s2.ts = todayStart + 8 * HOUR + 5 * MIN;
+        s2.tempC = 32.0;
+        samples.add(s2);
+
+        // Last sample at 09:57 (3 min before now -> 3 min)
+        Db.TempSample s3 = new Db.TempSample();
+        s3.ts = now - 3 * MIN;
+        s3.tempC = 33.0;
+        samples.add(s3);
+
+        DetailedData d = new DetailedData();
+        DetailedData.computeThermalAnalytics(d, samples, todayStart, now);
+        // Expected todaySpanMs = 5m (carry-in) + TEMP_GAP_MS (s1 capped) + TEMP_GAP_MS (s2 capped) + 3m (s3 to now)
+        assertEquals(5 * MIN + Db.TEMP_GAP_MS + Db.TEMP_GAP_MS + 3 * MIN, d.todaySpanMs);
+    }
+
     private static List<DetailedData.HealthPoint> makeHealthPoints(double[] caps) {
         List<DetailedData.HealthPoint> pts = new ArrayList<>(caps.length);
         for (double c : caps) {

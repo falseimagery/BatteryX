@@ -1,5 +1,6 @@
 package com.batteryx;
 
+import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
@@ -7,6 +8,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Bundle;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -19,13 +21,16 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
+import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Manual-only in-app updater backed by GitHub Releases. Never runs in the background: network requests happen
@@ -43,6 +48,9 @@ final class Updater {
     private static final long MAX_APK_BYTES = 10L * 1024 * 1024;
     private static final int MAX_REDIRECTS = 5;
 
+    private static WeakReference<Activity> fgActivity = new WeakReference<>(null);
+    private static final AtomicReference<Intent> PENDING_CONFIRM = new AtomicReference<>(null);
+
     static final class Release {
         final String version;
         final String tag;
@@ -59,9 +67,62 @@ final class Updater {
             this.sha256 = sha256;
             this.notes = notes;
         }
+
+        Bundle toBundle() {
+            Bundle b = new Bundle();
+            b.putString("v", version);
+            b.putString("t", tag);
+            b.putString("u", downloadUrl);
+            b.putLong("s", sizeBytes);
+            if (sha256 != null) {
+                b.putString("h", sha256);
+            }
+            b.putString("n", notes);
+            return b;
+        }
+
+        static Release fromBundle(Bundle b) {
+            if (b == null) {
+                return null;
+            }
+            String v = b.getString("v", "");
+            String u = b.getString("u", "");
+            if (v.isEmpty() || u.isEmpty()) {
+                return null;
+            }
+            return new Release(v, b.getString("t", ""), u, b.getLong("s", -1L),
+                    b.getString("h", null), b.getString("n", ""));
+        }
     }
 
     private Updater() {
+    }
+
+    static synchronized void setForegroundActivity(Activity a) {
+        fgActivity = new WeakReference<>(a);
+    }
+
+    static synchronized void clearForegroundActivity(Activity a) {
+        if (fgActivity.get() == a) {
+            fgActivity = new WeakReference<>(null);
+        }
+    }
+
+    static synchronized Activity foregroundActivity() {
+        Activity a = fgActivity.get();
+        return (a != null && !a.isFinishing() && !a.isDestroyed()) ? a : null;
+    }
+
+    static void setPendingConfirm(Intent i) {
+        PENDING_CONFIRM.set(i);
+    }
+
+    static Intent takePendingConfirm() {
+        return PENDING_CONFIRM.getAndSet(null);
+    }
+
+    static void clearPendingConfirm() {
+        PENDING_CONFIRM.set(null);
     }
 
     /** True only when this APK declares both INTERNET and REQUEST_INSTALL_PACKAGES (GitHub release build). */
@@ -107,7 +168,7 @@ final class Updater {
     /** Parses a GitHub Releases API JSON payload into a Release, selecting the signed BatteryX APK asset. */
     static Release parseRelease(String json) throws JSONException, IOException {
         JSONObject root = new JSONObject(json);
-        String tag = root.optString("tag_name", "").trim();
+        String tag = optStr(root, "tag_name").trim();
         String version = normalizeVersion(tag);
         if (version.isEmpty()) {
             throw new IOException("Release tag missing");
@@ -122,7 +183,7 @@ final class Updater {
             if (a == null) {
                 continue;
             }
-            String name = a.optString("name", "");
+            String name = optStr(a, "name");
             if ("BatteryX.apk".equalsIgnoreCase(name)) {
                 chosen = a;
                 break;
@@ -134,7 +195,7 @@ final class Updater {
         if (chosen == null) {
             throw new IOException("No APK found in latest release");
         }
-        String url = chosen.optString("browser_download_url", "").trim();
+        String url = optStr(chosen, "browser_download_url").trim();
         if (!isAllowedUrl(url)) {
             throw new IOException("Disallowed download URL");
         }
@@ -142,16 +203,21 @@ final class Updater {
         if (size > MAX_APK_BYTES) {
             throw new IOException("APK exceeds size limit");
         }
-        String digest = chosen.optString("digest", "").trim();
+        String digest = optStr(chosen, "digest").trim();
         String sha256 = null;
         if (digest.toLowerCase(Locale.ROOT).startsWith("sha256:")) {
             String hex = digest.substring(7).trim().toLowerCase(Locale.ROOT);
-            if (hex.length() == 64 && isHex(hex)) {
-                sha256 = hex;
+            if (hex.length() != 64 || !isHex(hex)) {
+                throw new IOException("Invalid SHA-256 digest");
             }
+            sha256 = hex;
         }
-        String notes = summarizeNotes(root.optString("body", ""));
+        String notes = summarizeNotes(optStr(root, "body"));
         return new Release(version, tag, url, size, sha256, notes);
+    }
+
+    private static String optStr(JSONObject o, String key) {
+        return o.isNull(key) ? "" : o.optString(key, "");
     }
 
     /** Downloads the APK into app cache, verifies SHA-256 and package name, and commits a PackageInstaller session. */
@@ -169,9 +235,8 @@ final class Updater {
             }
             verifyApkPackage(app, apk);
             commitInstallSession(app, apk);
-        } catch (IOException | RuntimeException e) {
+        } finally {
             deleteQuietly(apk);
-            throw e;
         }
     }
 
@@ -199,12 +264,18 @@ final class Updater {
     }
 
     /**
-     * Compares dotted numeric version strings (e.g. "4.10" > "4.2.2" > "4.2").
+     * Compares dotted numeric version strings (e.g. "4.10" > "4.2.2" > "4.2", "4.4" > "4.4-beta1").
      * Returns positive if {@code a > b}, 0 if equal, negative if {@code a < b}.
      */
     static int compareVersions(String a, String b) {
-        int[] pa = parseParts(normalizeVersion(a));
-        int[] pb = parseParts(normalizeVersion(b));
+        String na = stripBuild(normalizeVersion(a));
+        String nb = stripBuild(normalizeVersion(b));
+        int da = na.indexOf('-');
+        int db = nb.indexOf('-');
+        String coreA = da >= 0 ? na.substring(0, da) : na;
+        String coreB = db >= 0 ? nb.substring(0, db) : nb;
+        int[] pa = parseParts(coreA);
+        int[] pb = parseParts(coreB);
         int n = Math.max(pa.length, pb.length);
         for (int i = 0; i < n; i++) {
             int va = i < pa.length ? pa[i] : 0;
@@ -213,7 +284,18 @@ final class Updater {
                 return Integer.compare(va, vb);
             }
         }
-        return 0;
+        String preA = da >= 0 ? na.substring(da + 1) : "";
+        String preB = db >= 0 ? nb.substring(db + 1) : "";
+        if (preA.isEmpty() && preB.isEmpty()) {
+            return 0;
+        }
+        if (preA.isEmpty()) {
+            return 1;
+        }
+        if (preB.isEmpty()) {
+            return -1;
+        }
+        return preA.compareToIgnoreCase(preB);
     }
 
     /** Allows only HTTPS URLs hosted on GitHub or GitHub's release asset domains. */
@@ -226,8 +308,19 @@ final class Updater {
             if (!"https".equalsIgnoreCase(uri.getScheme())) {
                 return false;
             }
+            if (uri.getRawUserInfo() != null) {
+                return false;
+            }
+            int port = uri.getPort();
+            if (port != -1 && port != 443) {
+                return false;
+            }
             String host = uri.getHost();
             if (host == null) {
+                return false;
+            }
+            URL parsed = new URL(url);
+            if (!host.equalsIgnoreCase(parsed.getHost())) {
                 return false;
             }
             String h = host.toLowerCase(Locale.ROOT);
@@ -235,7 +328,7 @@ final class Updater {
                     || "github.com".equals(h)
                     || h.endsWith(".github.com")
                     || h.endsWith(".githubusercontent.com");
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | MalformedURLException e) {
             return false;
         }
     }
@@ -321,8 +414,14 @@ final class Updater {
             PendingIntent pi = PendingIntent.getBroadcast(app, sessionId, callback, flags);
             session.commit(pi.getIntentSender());
         } catch (IOException | RuntimeException e) {
-            if (session != null) {
-                session.abandon();
+            try {
+                if (session != null) {
+                    session.abandon();
+                } else {
+                    installer.abandonSession(sessionId);
+                }
+            } catch (Exception ignored) {
+                // Best-effort cleanup of abandoned staging session.
             }
             throw e;
         } finally {
@@ -379,25 +478,30 @@ final class Updater {
                 throw new IOException("Disallowed host: " + current);
             }
             HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
-            conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(READ_TIMEOUT_MS);
-            conn.setRequestProperty("User-Agent", userAgent);
-            conn.setRequestProperty("Accept", accept);
-            int code = conn.getResponseCode();
-            if (code == HttpURLConnection.HTTP_MOVED_PERM
-                    || code == HttpURLConnection.HTTP_MOVED_TEMP
-                    || code == HttpURLConnection.HTTP_SEE_OTHER
-                    || code == 307 || code == 308) {
-                String loc = conn.getHeaderField("Location");
-                conn.disconnect();
-                if (loc == null || loc.isEmpty()) {
-                    throw new IOException("Empty redirect location");
+            try {
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(READ_TIMEOUT_MS);
+                conn.setRequestProperty("User-Agent", userAgent);
+                conn.setRequestProperty("Accept", accept);
+                int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_PERM
+                        || code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_SEE_OTHER
+                        || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (loc == null || loc.isEmpty()) {
+                        throw new IOException("Empty redirect location");
+                    }
+                    current = new URL(new URL(current), loc).toString();
+                    continue;
                 }
-                current = new URL(new URL(current), loc).toString();
-                continue;
+                return conn;
+            } catch (IOException | RuntimeException e) {
+                conn.disconnect();
+                throw e;
             }
-            return conn;
         }
         throw new IOException("Too many redirects");
     }
@@ -419,11 +523,19 @@ final class Updater {
         }
     }
 
+    private static String stripBuild(String s) {
+        if (s == null) {
+            return "";
+        }
+        int plus = s.indexOf('+');
+        return plus >= 0 ? s.substring(0, plus) : s;
+    }
+
     private static int[] parseParts(String version) {
         if (version == null || version.isEmpty()) {
             return new int[0];
         }
-        String core = version;
+        String core = stripBuild(version);
         int dash = core.indexOf('-');
         if (dash >= 0) {
             core = core.substring(0, dash);
@@ -438,7 +550,12 @@ final class Updater {
                 if (c < '0' || c > '9') {
                     break;
                 }
-                val = val * 10 + (c - '0');
+                int d = c - '0';
+                if (val > (Integer.MAX_VALUE - d) / 10) {
+                    val = Integer.MAX_VALUE;
+                    break;
+                }
+                val = val * 10 + d;
             }
             out[i] = val;
         }

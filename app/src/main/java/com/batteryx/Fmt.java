@@ -84,8 +84,13 @@ final class Fmt {
         if (Double.isNaN(v) || Double.isInfinite(v)) {
             return "—";
         }
-        String n = num(v, decimals);
-        return Lang.turkish() ? "%" + n + "/sa" : n + " %/h";
+        if (Math.abs(v) < 0.5 * Math.pow(10, -decimals)) {
+            v = 0; // avoid "-0"
+        }
+        if (Lang.turkish()) {
+            return (v < 0 ? "-" : "") + "%" + num(Math.abs(v), decimals) + "/sa";
+        }
+        return num(v, decimals) + " %/h";
     }
 
     static String mah(double v) {

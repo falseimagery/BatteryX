@@ -1,5 +1,6 @@
 package com.batteryx;
 
+import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -18,18 +19,27 @@ public final class UpdateReceiver extends BroadcastReceiver {
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = getConfirmIntent(intent);
-            if (confirm != null) {
-                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (confirm == null) {
+                Updater.clearPendingConfirm();
+                Updater.cleanupCache(context);
+                Toast.makeText(context, Lang.s(R.string.update_failed), Toast.LENGTH_LONG).show();
+                return;
+            }
+            Activity act = Updater.foregroundActivity();
+            if (act != null) {
                 try {
-                    context.startActivity(confirm);
-                } catch (Exception e) {
-                    Updater.cleanupCache(context);
-                    Toast.makeText(context, Lang.s(R.string.update_failed), Toast.LENGTH_LONG).show();
+                    act.startActivity(confirm);
+                    return;
+                } catch (Exception ignored) {
+                    // Fall back to launching when an activity resumes.
                 }
             }
+            Updater.setPendingConfirm(confirm);
         } else if (status == PackageInstaller.STATUS_SUCCESS || status == PackageInstaller.STATUS_FAILURE_ABORTED) {
+            Updater.clearPendingConfirm();
             Updater.cleanupCache(context);
         } else {
+            Updater.clearPendingConfirm();
             Updater.cleanupCache(context);
             Toast.makeText(context, Lang.s(R.string.update_failed), Toast.LENGTH_LONG).show();
         }

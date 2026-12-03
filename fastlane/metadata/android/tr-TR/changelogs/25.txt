@@ -1,0 +1,3 @@
+- Uygulama 4 sekmeli OLED kontrol paneli etrafında sadeleştirildi ve Ayarlar düzenlendi.
+- Uygulama içi güncelleyici güçlendirildi (güvenli kurulum geçişi, sıkı SHA-256 ve URL doğrulaması, izin sonrası durum koruma).
+- Şarj duraklama ölçümü, ön plan servis kararlılığı, gece yarısı ekran süresi bölünmesi, sıcaklık süresi hesabı ve grafik biçimlendirmesi iyileştirildi.
