@@ -1,0 +1,3 @@
+- Li-ion ve Si-C aşınma döngüleri normalize edildi (0→100% = 1,00, 0→80% ~0,19), sıcak/soğuk şarj stresi eklendi ve Sağlıkta eşdeğer aşınma gösterildi.
+- Tasarım kapasitesinde AOSP 1.000 mAh yerine PowerProfile öne alındı, Float/Double/µV voltaj ve duraklayan pil yayınları kurtarıldı.
+- %100 sonrası CV üst dolum ayrı kaydediliyor, 2S bekleme akımı düzeltildi ve uyanık / derin uyku mA ayrımı eklendi.

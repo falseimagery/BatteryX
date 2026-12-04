@@ -56,6 +56,9 @@ final class Snapshot {
     // Standby
     double offPctPerHour = Double.NaN;
     double offMa = Double.NaN;
+    /** Directly measured screen-off awake drain (mA), and residual deep-sleep drain (mA, capped at awake). */
+    double offAwakeMa = Double.NaN;
+    double deepSleepMa = Double.NaN;
     /** The standby rate came from the trusted fuel gauge rather than whole-% steps. */
     boolean offFromGauge;
     double deepSleepFraction = Double.NaN;
@@ -122,8 +125,11 @@ final class Snapshot {
     /** True when phoneCycles looks genuine (not a stuck-at-zero HAL stub after BatteryX counted cycles). */
     boolean phoneCyclesValid;
     double cyclesTotal;
-    /** Chemistry-aware stress-weighted equivalent wear cycles (exponential weight above 70% Li-ion / 65% Si-C). */
+    /** Normalised voltage- and temperature-weighted wear cycles (0%→100% nominal = 1.00 wear cycle). */
     double wearCyclesTotal;
+    double wearCyclesPerDay = Double.NaN;
+    /** Charge wear efficiency: cyclesTotal ÷ wearCyclesTotal (e.g. ~3–4× when stopping near 80%). */
+    double chargeEfficiency = Double.NaN;
     double cyclesPerDay = Double.NaN;
     long firstDataWall = -1;
     long daysTo80 = -1;

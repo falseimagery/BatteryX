@@ -334,6 +334,8 @@ final class DetailedData {
         ch.capacity = engine.chGap ? -1
                 : engine.meter.capacity(engine.designMah(), engine.dualCell || engine.pairedCellScale == 2);
         ch.fullDetected = ch.endLevel >= 100;
+        ch.overchargeMah = engine.ch100Mas >= 0
+                ? Math.max(0.0, (engine.meter.mas - engine.ch100Mas) / 3600.0) : -1.0;
         ch.tempC = engine.tempReported ? engine.tempDeciC / 10.0 : Double.NaN;
         return ch;
     }

@@ -10,11 +10,15 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 
 /**
- * Reads the battery design capacity from the framework's power profile ({@code android.R.xml.power_profile},
- * item {@code battery.capacity}), falling back to {@code com.android.internal.os.PowerProfile.getBatteryCapacity()}
- * when the raw XML resource is stripped or overlaid. Normalises µAh values to mAh; returns 0 when unavailable.
+ * Reads the battery design capacity from {@code com.android.internal.os.PowerProfile.getBatteryCapacity()} (which
+ * honours vendor Runtime Resource Overlays and multi-cell foldable sums), falling back to the context and system
+ * {@code android.R.xml.power_profile} resources ({@code battery.capacity}). Avoids AOSP's generic 1,000 mAh stub
+ * whenever another source reports a real capacity; normalises µAh values to mAh and returns 0 when unavailable.
  */
 final class DesignCapacity {
+    /** AOSP's generic base power_profile.xml placeholder when a vendor overlay wasn't applied. */
+    static final int AOSP_STUB_MAH = 1000;
+
     private DesignCapacity() {
     }
 
@@ -23,16 +27,43 @@ final class DesignCapacity {
     }
 
     static int detect(Context context) {
-        int cap = detectFromXml();
-        if (cap > 0) {
-            return cap;
+        int profileCap = context != null ? detectFromPowerProfile(context) : 0;
+        if (profileCap > 0 && profileCap != AOSP_STUB_MAH) {
+            return profileCap;
         }
-        return context != null ? detectFromPowerProfile(context) : 0;
+        int ctxXmlCap = context != null ? detectFromXml(context.getResources()) : 0;
+        if (ctxXmlCap > 0 && ctxXmlCap != AOSP_STUB_MAH) {
+            return ctxXmlCap;
+        }
+        int sysXmlCap = detectFromXml(Resources.getSystem());
+        return pickBestDesignMah(profileCap, ctxXmlCap, sysXmlCap);
     }
 
-    private static int detectFromXml() {
+    /**
+     * Picks the most trustworthy design capacity across PowerProfile, context XML and system XML: prefers the
+     * first valid reading that isn't AOSP's 1,000 mAh placeholder, keeping 1,000 only if no source disagrees.
+     */
+    static int pickBestDesignMah(int profileCap, int contextXmlCap, int systemXmlCap) {
+        int[] candidates = {profileCap, contextXmlCap, systemXmlCap};
+        int stubFallback = 0;
+        for (int cap : candidates) {
+            if (cap > 0) {
+                if (cap != AOSP_STUB_MAH) {
+                    return cap;
+                }
+                if (stubFallback == 0) {
+                    stubFallback = cap;
+                }
+            }
+        }
+        return stubFallback;
+    }
+
+    private static int detectFromXml(Resources res) {
+        if (res == null) {
+            return 0;
+        }
         try {
-            Resources res = Resources.getSystem();
             int id = res.getIdentifier("power_profile", "xml", "android");
             if (id == 0) {
                 return 0;
@@ -52,7 +83,7 @@ final class DesignCapacity {
                 parser.close();
             }
         } catch (Exception ignored) {
-            // Fall through to PowerProfile reflection.
+            // Fall through to the next capacity source.
         }
         return 0;
     }

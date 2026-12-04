@@ -136,6 +136,7 @@
     <string name="dm_acc_thermal_states">Duruma Göre Sıcaklık</string>
     <string name="dm_acc_thermal_stress">Termal Stres &amp; Kayıt</string>
     <string name="dm_row_active_win">Pencere süresi</string>
+    <string name="dm_row_standby_split">Uyanık / derin uyku</string>
     <string name="dm_row_energy_win">Pencere enerjisi</string>
     <string name="dm_row_per_pct" formatted="false">%1 başına mAh</string>
     <string name="dm_row_replayed">Oynatılan tahminler</string>
@@ -157,12 +158,15 @@
     <string name="dm_row_offset_corr">Orta nokta düzeltmesi</string>
     <string name="dm_row_hw_cycles">Donanım döngü sayısı</string>
     <string name="dm_row_app_cycles">BatteryX ölçümü</string>
+    <string name="dm_row_wear_eq">Eşdeğer aşınma</string>
+    <string name="dm_wear_eq_val">%1$s eşd.</string>
     <string name="dm_row_slope">Aşınma eğimi</string>
     <string name="dm_row_temp_coeff">Sıcaklık katsayısı</string>
     <string name="dm_row_proj_src" formatted="false">%80 tahmin temeli</string>
     <string name="dm_row_span_plug">Şarj aralığı &amp; kaynak</string>
     <string name="dm_row_time_to_100" formatted="false">%100\'e ulaşma süresi</string>
     <string name="dm_plugged_dur">takılı %1$s</string>
+    <string name="dm_overcharge_mah">+%1$s &gt;%%100</string>
     <string name="dm_row_energy_cap">Enerji / Tahm. kap.</string>
     <string name="dm_row_cur_peak">Akım (ort / tepe)</string>
     <string name="dm_row_pwr_peak">Güç (ort / tepe)</string>

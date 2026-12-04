@@ -39,6 +39,7 @@ public final class MonitorService extends Service {
     private static final long TICK_SCREEN_ON_MS = 2000L;
     private static final long TICK_CHARGING_MS = 5000L;
     private static final long TICK_IDLE_MS = 10_000L;
+    private static final IntentFilter BATTERY_FILTER = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
 
     private static volatile boolean running;
 
@@ -86,6 +87,14 @@ public final class MonitorService extends Service {
                 return;
             }
             long now = SystemClock.elapsedRealtime();
+            long nowUptime = SystemClock.uptimeMillis();
+            if (engine.needsStickyPoll(nowUptime)) {
+                try {
+                    engine.onStickyPoll(registerReceiver(null, BATTERY_FILTER), now, nowUptime);
+                } catch (RuntimeException ignored) {
+                    // Sticky lookup failed on restricted ROM; rely on live receiver.
+                }
+            }
             boolean on = screen.isOn();
             engine.onScreenState(on, now);
             engine.tick(now);

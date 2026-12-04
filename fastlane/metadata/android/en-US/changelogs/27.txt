@@ -1,0 +1,3 @@
+- Normalizes Li-ion & Si-C wear cycles (0→100% = 1.00, 0→80% ~0.19), adds heat/cold charging stress, and shows wear equivalent & efficiency in Health.
+- Prioritizes vendor-overlaid PowerProfile over AOSP 1,000 mAh stubs, handles Float/Double/µV voltage extras, and recovers from stalled OEM battery broadcasts.
+- Tracks post-100% CV overcharge separately, fixes 2S standby mA scaling, and splits screen-off awake vs deep-sleep mA.

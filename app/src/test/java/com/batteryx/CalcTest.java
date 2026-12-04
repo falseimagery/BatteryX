@@ -590,13 +590,69 @@ public class CalcTest {
 
     @Test
     public void wearCyclesReflectHighSocStressAndSiliconCarbonKnee() {
-        // Below 65%: 20% -> 60% = exact 0.40 cycle for both chemistries
-        assertEquals(0.40, Calc.wearCycles(20, 60, false), 1e-9);
-        assertEquals(0.40, Calc.wearCycles(20, 60, true), 1e-9);
-        // Above knee: 80% -> 100% costs far more wear than 0.20 raw cycles, and Si-C stresses faster than Li-ion
+        // Exact normalisation: a full 0% -> 100% nominal-temp charge is 1.00 wear cycle for both chemistries.
+        assertEquals(1.0, Calc.wearCycles(0, 100, false), 1e-9);
+        assertEquals(1.0, Calc.wearCycles(0, 100, true), 1e-9);
+        assertEquals(0.0, Calc.wearCycles(80, 80, false), 1e-9);
+        assertEquals(0.0, Calc.wearCycles(80, 50, false), 1e-9);
+
+        // Stopping at 80% avoids ~80% of cyclic wear; charging 80% -> 100% carries >0.80 cycles (and even more on Si-C).
+        double liIonTo80 = Calc.wearCycles(0, 80, false);
         double liIonTop = Calc.wearCycles(80, 100, false);
         double siCTop = Calc.wearCycles(80, 100, true);
-        assertTrue("expected Li-ion 80->100 wear > 0.80, was " + liIonTop, liIonTop > 0.80);
-        assertTrue("expected Si-C wear > Li-ion wear", siCTop > liIonTop);
+        assertTrue("expected Li-ion 0->80 wear in [0.15, 0.25], was " + liIonTo80,
+                liIonTo80 >= 0.15 && liIonTo80 <= 0.25);
+        assertTrue("expected Li-ion 80->100 wear > 0.75, was " + liIonTop, liIonTop > 0.75);
+        assertEquals(1.0, liIonTo80 + liIonTop, 1e-9);
+        assertTrue("expected Si-C 80->100 wear > Li-ion wear", siCTop > liIonTop);
+
+        // Strictly monotonic across every 1% step for both chemistries
+        for (int p = 1; p <= 100; p++) {
+            assertTrue("Li-ion monotonic at " + p, Calc.cumulativeWear(p, false) > Calc.cumulativeWear(p - 1, false));
+            assertTrue("Si-C monotonic at " + p, Calc.cumulativeWear(p, true) > Calc.cumulativeWear(p - 1, true));
+        }
+    }
+
+    @Test
+    public void thermalWearMultiplierPenalizesHeatAndCold() {
+        assertEquals(1.0, Calc.thermalWearMultiplier(Double.NaN), 1e-9);
+        assertEquals(1.0, Calc.thermalWearMultiplier(10.0), 1e-9);
+        assertEquals(1.0, Calc.thermalWearMultiplier(25.0), 1e-9);
+        assertEquals(1.0, Calc.thermalWearMultiplier(32.0), 1e-9);
+        // +15 °C above 32 °C doubles wear; extreme heat caps at 3.0×
+        assertEquals(2.0, Calc.thermalWearMultiplier(47.0), 1e-9);
+        assertEquals(3.0, Calc.thermalWearMultiplier(70.0), 1e-9);
+        // Cold charging below 10 °C penalises lithium plating and caps at 2.5×
+        assertEquals(1.8, Calc.thermalWearMultiplier(0.0), 1e-9);
+        assertEquals(2.5, Calc.thermalWearMultiplier(-25.0), 1e-9);
+        // Hot 0% -> 100% charge at 47 °C counts as 2.0 equivalent wear cycles
+        assertEquals(2.0, Calc.wearCycles(0, 100, false, 47.0), 1e-9);
+    }
+
+    @Test
+    public void standbySplitComputesAwakeAndCapsDeepSleepRate() {
+        // 8 h screen-off: 7 h deep sleep, 1 h awake at 120 mA (120 mAh), total standby 25 mA (200 mAh)
+        // Residual deep-sleep mAh = 80 mAh over 7 h = 11.4286 mA
+        double[] normal = Calc.standbySplit(8 * HOUR, 7 * HOUR, HOUR, 120.0, 25.0);
+        assertEquals(120.0, normal[0], 1e-6);
+        assertEquals(80.0 / 7.0, normal[1], 1e-6);
+
+        // Noisy whole-% drop inflates totalOffMa (200 mA > 120 mA awake): deep-sleep rate is capped at awakeMa
+        double[] capped = Calc.standbySplit(8 * HOUR, 7 * HOUR, HOUR, 120.0, 200.0);
+        assertEquals(120.0, capped[0], 1e-6);
+        assertEquals(120.0, capped[1], 1e-6);
+
+        // Residual <= 0 clamps cleanly to 0 mA (never negative)
+        double[] zero = Calc.standbySplit(8 * HOUR, 7 * HOUR, HOUR, 120.0, 10.0);
+        assertEquals(120.0, zero[0], 1e-6);
+        assertEquals(0.0, zero[1], 1e-6);
+
+        // Too little awake measurement (< 5 min) or sleep (< 10 min) returns NaN
+        double[] shortAwake = Calc.standbySplit(8 * HOUR, 7 * HOUR, 4 * MIN, 10.0, 25.0);
+        assertTrue(Double.isNaN(shortAwake[0]));
+        assertTrue(Double.isNaN(shortAwake[1]));
+        double[] shortSleep = Calc.standbySplit(HOUR, 5 * MIN, 50 * MIN, 100.0, 110.0);
+        assertEquals(120.0, shortSleep[0], 1e-6);
+        assertTrue(Double.isNaN(shortSleep[1]));
     }
 }

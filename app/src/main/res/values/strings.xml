@@ -138,6 +138,7 @@
     <string name="dm_acc_thermal_states">Temperature by State</string>
     <string name="dm_acc_thermal_stress">Thermal Stress &amp; Cadence</string>
     <string name="dm_row_active_win">Window duration</string>
+    <string name="dm_row_standby_split">Awake / deep sleep</string>
     <string name="dm_row_energy_win">Window energy</string>
     <string name="dm_row_per_pct" formatted="false">mAh per 1% scale</string>
     <string name="dm_row_replayed">Replayed predictions</string>
@@ -159,12 +160,15 @@
     <string name="dm_row_offset_corr">Midpoint offset corr.</string>
     <string name="dm_row_hw_cycles">Hardware cycle count</string>
     <string name="dm_row_app_cycles">BatteryX tracked</string>
+    <string name="dm_row_wear_eq">Wear equivalent</string>
+    <string name="dm_wear_eq_val">%1$s eq.</string>
     <string name="dm_row_slope">Wear slope</string>
     <string name="dm_row_temp_coeff">Temp coefficient</string>
     <string name="dm_row_proj_src" formatted="false">80% projection basis</string>
     <string name="dm_row_span_plug">Charge span &amp; plug</string>
     <string name="dm_row_time_to_100" formatted="false">Time to 100%</string>
     <string name="dm_plugged_dur">plugged %1$s</string>
+    <string name="dm_overcharge_mah">+%1$s &gt;100%%</string>
     <string name="dm_row_energy_cap">Energy / Est. cap</string>
     <string name="dm_row_cur_peak">Current (avg / peak)</string>
     <string name="dm_row_pwr_peak">Power (avg / peak)</string>

@@ -61,7 +61,9 @@ final class Exporter {
                     + " FROM segments ORDER BY start, id");
             table(zip, w, engine.db, "charges.csv", "SELECT id, start AS start_ms, " + iso("start") + " AS start_local,"
                     + " end AS end_ms, " + iso("end") + " AS end_local, start_level, end_level,"
-                    + " end_level - start_level AS gained_pct, mah AS charged_mah, dur_ms, full_ms, t80_ms AS t80_to_100_ms,"
+                    + " end_level - start_level AS gained_pct, mah AS charged_mah,"
+                    + " CASE WHEN overcharge_mah >= 0 THEN overcharge_mah END AS overcharge_mah,"
+                    + " dur_ms, full_ms, t80_ms AS t80_to_100_ms,"
                     + " avg_ma, peak_ma, avg_w, peak_w, plug, edge_from, edge_to, edge_mah, active_ms, covered_ms,"
                     + " CASE WHEN active_ms > 0 THEN covered_ms * 1.0 / active_ms END AS coverage,"
                     + " CASE WHEN edge_active_ms >= 0 THEN edge_active_ms END AS edge_active_ms,"
@@ -255,6 +257,8 @@ final class Exporter {
         JSONObject off = new JSONObject();
         off.put("screen_off_drain_pct_per_hour", nan(s.offPctPerHour));
         off.put("screen_off_drain_ma", nan(s.offMa));
+        off.put("screen_off_awake_drain_ma", nan(s.offAwakeMa));
+        off.put("deep_sleep_drain_ma", nan(s.deepSleepMa));
         off.put("rate_from", s.offFromGauge ? "fuel_gauge" : "pct_drop");
         off.put("window_wall_ms", s.offDurWindow);
         off.put("deep_sleep_fraction", nan(s.deepSleepFraction));
@@ -296,6 +300,8 @@ final class Exporter {
         JSONObject wear = new JSONObject();
         wear.put("cycles_counted_by_batteryx", s.cyclesTotal);
         wear.put("wear_cycles_counted_by_batteryx", s.wearCyclesTotal);
+        wear.put("wear_cycles_per_day", nan(s.wearCyclesPerDay));
+        wear.put("charge_wear_efficiency", nan(s.chargeEfficiency));
         wear.put("cycles_per_day", nan(s.cyclesPerDay));
         wear.put("first_data_ms", s.firstDataWall);
         wear.put("days_to_80pct", s.daysTo80);
@@ -369,11 +375,13 @@ final class Exporter {
                 + " method each check is widened by `mah_per_pct_relative_sd`. Shown as (right × n + 1) ÷ (n + 2)"
                 + " over the n non-overlapping independent checks, from " + SotBacktest.MIN_INDEPENDENT + " of those.\n"
                 + "- Screen-off drain (`screen_off` in summary.json) uses the trusted fuel gauge's counter drop over"
-                + " all screen-off time, otherwise the % dropped once at least 2% (or 6 h) has accumulated.\n"
+                + " all screen-off time, otherwise the % dropped once at least 2% (or 6 h) has accumulated, and splits"
+                + " screen-off awake mA from residual deep-sleep mA (capped at the awake drain rate).\n"
                 + "- Charge capacity = mAh charged between the widest pause-free interior level edges (second edge"
-                + " after start/resume to the one before the last) ÷ the % between them × 100. Pauses longer than"
-                + " 60 s (e.g. Adaptive Charging overnight holds) split the run so unmeasured standby drain never"
-                + " inflates capacity. The integrator must cover at least 98% between edges (`edge_coverage`).\n"
+                + " after start/resume to the one before the last) ÷ the % between them × 100. Post-100% CV top-off"
+                + " (`overcharge_mah`) is logged separately so it never biases partial-vs-full capacity estimates."
+                + " Pauses longer than 60 s (e.g. Adaptive Charging overnight holds) split the run so unmeasured standby"
+                + " drain never inflates capacity. The integrator must cover at least 98% between edges (`edge_coverage`).\n"
                 + "- Battery health = weighted mean of the capacities of charges in the health window that gained at"
                 + " least the minimum %, each weighted by its measured edge span, with MAD outlier rejection (≥4"
                 + " sessions), ÷ design capacity. Confidence = Student's t uncertainty budget (±2 pts): random scatter"

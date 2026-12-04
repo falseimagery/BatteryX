@@ -88,24 +88,42 @@ final class SensorNormalizer {
     }
 
     /**
-     * Normalises a single raw voltage reading to millivolts: scales volt-unit values (1..15 V) by 1,000 and
-     * rejects impossible values outside [2,000, 15,000] mV. Returns 0 when invalid.
+     * Normalises a raw voltage reading to millivolts: scales volt-unit values ((0, 15] V, preserving fractional
+     * volts) by 1,000, scales microvolt values ([1,000,000, 15,000,000] µV) by 1/1,000, and rejects impossible
+     * values outside [2,000, 15,000] mV. Returns 0 when invalid.
      */
-    static int normalizeVoltageMv(int raw) {
-        if (raw <= 0) {
+    static int normalizeVoltageMv(double raw) {
+        if (Double.isNaN(raw) || Double.isInfinite(raw) || raw <= 0) {
             return 0;
         }
-        int mv = raw <= 15 ? raw * 1000 : raw;
-        return mv >= 2000 && mv <= 15_000 ? mv : 0;
+        double mv;
+        if (raw <= 15.0) {
+            mv = raw * 1000.0;
+        } else if (raw >= 1_000_000.0 && raw <= 15_000_000.0) {
+            mv = raw / 1000.0;
+        } else {
+            mv = raw;
+        }
+        int rounded = (int) Math.round(mv);
+        return rounded >= 2000 && rounded <= 15_000 ? rounded : 0;
+    }
+
+    /** Integer overload of {@link #normalizeVoltageMv(double)}. */
+    static int normalizeVoltageMv(int raw) {
+        return normalizeVoltageMv((double) raw);
     }
 
     /**
-     * Extracts pack voltage (mV) from {@code ACTION_BATTERY_CHANGED} extras. When EXTRA_VOLTAGE is missing or an
+     * Extracts pack voltage (mV) from {@code ACTION_BATTERY_CHANGED} extras. Handles OEM ROMs that store
+     * {@code "voltage"} as a Float/Double/Long or in microvolts/volts, and when EXTRA_VOLTAGE is missing or an
      * exact multiple of 1,000 mV (a common OEM stub such as 4000 mV), scans non-charger "*volt*" extras for a
      * real millivolt reading.
      */
     static int extractVoltageMv(int primaryRaw, Bundle extras) {
         int primary = normalizeVoltageMv(primaryRaw);
+        if (primary == 0 && extras != null && extras.containsKey("voltage")) {
+            primary = normalizeVoltageMv(readBundleNumber(extras, "voltage"));
+        }
         if (primary > 0 && primary % 1000 != 0) {
             return primary;
         }
@@ -118,15 +136,9 @@ final class SensorNormalizer {
                 if (!lower.contains("volt") || excludedVoltKey(lower)) {
                     continue;
                 }
-                int rawInt = extras.getInt(key, Integer.MIN_VALUE);
-                if (rawInt == Integer.MIN_VALUE) {
-                    long rawLong = extras.getLong(key, Long.MIN_VALUE);
-                    if (rawLong > 0 && rawLong <= 15_000) {
-                        rawInt = (int) rawLong;
-                    }
-                }
-                if (rawInt != Integer.MIN_VALUE) {
-                    int candidate = normalizeVoltageMv(rawInt);
+                double rawNum = readBundleNumber(extras, key);
+                if (!Double.isNaN(rawNum)) {
+                    int candidate = normalizeVoltageMv(rawNum);
                     if (candidate >= 2500 && candidate <= 10_000 && candidate % 1000 != 0) {
                         return candidate;
                     }
@@ -134,6 +146,22 @@ final class SensorNormalizer {
             }
         }
         return primary;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static double readBundleNumber(Bundle extras, String key) {
+        Object obj = extras.get(key);
+        if (obj instanceof Number) {
+            return ((Number) obj).doubleValue();
+        }
+        if (obj instanceof String) {
+            try {
+                return Double.parseDouble(((String) obj).trim());
+            } catch (NumberFormatException ignored) {
+                return Double.NaN;
+            }
+        }
+        return Double.NaN;
     }
 
     private static boolean excludedVoltKey(String lowerKey) {

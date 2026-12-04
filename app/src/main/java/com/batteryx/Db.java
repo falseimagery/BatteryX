@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 final class Db extends SQLiteOpenHelper {
     private static final String NAME = "batteryx.db";
-    private static final int VERSION = 11;
+    private static final int VERSION = 12;
     /** Temperature readings further apart than this are a gap in the log, not a constant temperature. */
     static final long TEMP_GAP_MS = 90 * 60_000L;
     /** Charge sample gaps longer than this aren't held constant when time-weighting charging temperature. */
@@ -131,6 +131,8 @@ final class Db extends SQLiteOpenHelper {
         boolean gap;
         /** Time-weighted mean battery temperature while charging below the end level (°C), NaN without a curve. */
         double tempC = Double.NaN;
+        /** Charge absorbed after first reaching 100% during CV top-off (mAh), or -1 if 100% was not reached/pre-v12. */
+        double overchargeMah = -1;
     }
 
     Db(Context context) {
@@ -154,6 +156,7 @@ final class Db extends SQLiteOpenHelper {
         addChargeDetail(db);
         addEdgeCoverage(db);
         addChargeTemp(db);
+        addOverchargeMah(db);
         createTemps(db);
         createChargeSamples(db);
         createDischarges(db);
@@ -207,6 +210,14 @@ final class Db extends SQLiteOpenHelper {
         if (oldVersion < 11) {
             db.execSQL("ALTER TABLE segments ADD COLUMN sleep_ms INTEGER NOT NULL DEFAULT -1");
         }
+        if (oldVersion < 12) {
+            addOverchargeMah(db);
+        }
+    }
+
+    /** v12: charge absorbed after reaching 100% during CV top-off (mAh); -1 on older or partial charges. */
+    private static void addOverchargeMah(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE charges ADD COLUMN overcharge_mah REAL NOT NULL DEFAULT -1");
     }
 
     /** v9: the time accounts between a charge's edges; -1 on older charges, whose split isn't known. */
@@ -483,6 +494,7 @@ final class Db extends SQLiteOpenHelper {
         } else {
             v.put("temp_c", ch.tempC);
         }
+        v.put("overcharge_mah", ch.overchargeMah);
         getWritableDatabase().insert("charges", null, v);
         REVISION.incrementAndGet();
     }
@@ -699,7 +711,7 @@ final class Db extends SQLiteOpenHelper {
             + " avg_ma, peak_ma, avg_w, peak_w, plug, CASE WHEN edge_active_ms < 0 AND active_ms > 0 AND covered_ms < "
             + Double.toString(Calc.MIN_COVERAGE) + " * active_ms THEN -1 ELSE capacity END,"
             + " full_detected, edge_from, edge_to, edge_mah, active_ms, covered_ms,"
-            + " edge_active_ms, edge_covered_ms, temp_c, terminated, gap";
+            + " edge_active_ms, edge_covered_ms, temp_c, terminated, gap, overcharge_mah";
 
     synchronized List<Charge> recentChargesFull(int limit) {
         List<Charge> out = new ArrayList<>();
@@ -752,6 +764,7 @@ final class Db extends SQLiteOpenHelper {
         ch.tempC = c.isNull(22) ? Double.NaN : c.getDouble(22);
         ch.terminated = c.getInt(23) != 0;
         ch.gap = c.getInt(24) != 0;
+        ch.overchargeMah = c.getDouble(25);
         return ch;
     }
 

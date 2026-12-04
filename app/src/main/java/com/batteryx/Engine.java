@@ -61,6 +61,9 @@ final class Engine {
     private static final long SAMPLE_INTERVAL_MS = 60_000L;
     /** A restart that left a charge unmeasured longer than this voids its capacity estimate. */
     private static final long CHARGE_GAP_MS = 45_000L;
+    /** Poll the sticky BATTERY_CHANGED intent if broadcasts stay silent this long in CPU uptime. */
+    private static final long STICKY_POLL_IDLE_MS = 60_000L;
+    private static final long STICKY_POLL_CHARGE_MS = 15_000L;
     /**
      * "Not reached yet" for a charge's 80% and 100% moments. Not -1: elapsed realtime restarts at boot, so a
      * moment restored from before a reboot is legitimately negative.
@@ -154,6 +157,10 @@ final class Engine {
     /** Elapsed realtime when this charge reached 80% and 100%, or NOT_REACHED. */
     long ch80Elapsed = NOT_REACHED;
     long ch100Elapsed = NOT_REACHED;
+    /** Integrated mA·s at the moment 100% was first reached (-1 until 100% is seen). */
+    double ch100Mas = -1;
+    /** CPU uptime of the most recent ACTION_BATTERY_CHANGED delivery, for stalled-broadcast recovery. */
+    private long lastBatteryUptimeMs = -1;
     boolean chGap;
     private int chPlug;
     double emaMa = Double.NaN;
@@ -224,6 +231,7 @@ final class Engine {
     // ---------------------------------------------------------------- events
 
     synchronized void onBatteryChanged(Intent intent, long now) {
+        lastBatteryUptimeMs = SystemClock.uptimeMillis();
         int rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
         int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
         if (rawLevel < 0 || scale <= 0) {
@@ -338,6 +346,45 @@ final class Engine {
                 segPct += newLevel - segLastLevel;
                 segLastLevel = newLevel;
             }
+        }
+    }
+
+    /**
+     * True when ACTION_BATTERY_CHANGED broadcasts have gone silent long enough in CPU uptime that the service
+     * should check the sticky broadcast (guards against aggressive OEM ROMs stalling live broadcast delivery).
+     */
+    synchronized boolean needsStickyPoll(long nowUptime) {
+        if (!haveBattery || lastBatteryUptimeMs < 0) {
+            return false;
+        }
+        long limit = measuringCharge() ? STICKY_POLL_CHARGE_MS : STICKY_POLL_IDLE_MS;
+        return nowUptime - lastBatteryUptimeMs >= limit;
+    }
+
+    /** Feeds a polled sticky ACTION_BATTERY_CHANGED intent into the engine only if any battery field changed. */
+    synchronized void onStickyPoll(Intent intent, long nowElapsed, long nowUptime) {
+        lastBatteryUptimeMs = nowUptime;
+        if (intent == null) {
+            return;
+        }
+        int rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+        if (rawLevel < 0 || scale <= 0) {
+            return;
+        }
+        int newLevel = Math.min(100, Math.max(0, Math.round(rawLevel * 100f / scale)));
+        int newPlugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+        int newStatus = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
+        int newHealth = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN);
+        int newVolt = SensorNormalizer.extractVoltageMv(intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0),
+                intent.getExtras());
+        boolean newTempReported = intent.hasExtra(BatteryManager.EXTRA_TEMPERATURE);
+        int newRawTemp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+        int newTempDeci = newTempReported ? (tempScale.isWhole() ? newRawTemp * 10 : newRawTemp) : 0;
+        if (newLevel != level || newPlugged != plugged || newStatus != status || newHealth != healthStatus
+                || newVolt != voltageMv || newTempReported != tempReported
+                || (newTempReported && newTempDeci != tempDeciC)) {
+            onBatteryChanged(intent, nowElapsed);
         }
     }
 
@@ -882,6 +929,7 @@ final class Engine {
         chPeakMw = 0;
         ch80Elapsed = NOT_REACHED;
         ch100Elapsed = level >= 100 ? now : NOT_REACHED;
+        ch100Mas = level >= 100 ? 0.0 : -1.0;
         chGap = false;
         chPlug = plugged;
         emaMa = Double.NaN;
@@ -925,6 +973,7 @@ final class Engine {
         }
         if (ch100Elapsed == NOT_REACHED && level >= 100) {
             ch100Elapsed = now;
+            ch100Mas = meter.mas;
         }
     }
 
@@ -981,6 +1030,7 @@ final class Engine {
             db.deleteChargeSamples(ch.start); // too short to keep, and so is its curve
         }
         logEvent("charge_end", "from=" + ch.startLevel + ";to=" + ch.endLevel + ";mah=" + num(ch.mah, 1)
+                + ";overcharge_mah=" + (ch.overchargeMah >= 0 ? num(ch.overchargeMah, 1) : "")
                 + ";edge_from=" + ch.edgeFrom + ";edge_to=" + ch.edgeTo + ";edge_mah=" + num(ch.edgeMah, 1)
                 + ";capacity_mah=" + num(ch.capacity, 1) + ";active_ms=" + ch.activeMs + ";covered_ms=" + ch.coveredMs
                 + ";edge_active_ms=" + ch.edgeActiveMs + ";edge_covered_ms=" + ch.edgeCoveredMs
@@ -1015,6 +1065,7 @@ final class Engine {
         // A restart that left the charge unmeasured, or under 98% of the time between the edges covered: no estimate.
         ch.capacity = chGap ? -1 : meter.capacity(designMah(), dualCell || pairedCellScale == 2);
         ch.fullDetected = ch.endLevel >= 100;
+        ch.overchargeMah = ch100Mas >= 0 ? Math.max(0.0, (meter.mas - ch100Mas) / 3600.0) : -1.0;
         return ch;
     }
 
@@ -1064,6 +1115,7 @@ final class Engine {
                 // Saved as time since reached, which is never negative, so -1 can mean not reached here.
                 c.put("t80", ch80Elapsed != NOT_REACHED ? now - ch80Elapsed : -1);
                 c.put("t100", ch100Elapsed != NOT_REACHED ? now - ch100Elapsed : -1);
+                c.put("mas100", ch100Mas);
                 c.put("gap", chGap);
                 c.put("plug", chPlug);
                 c.put("full", chFullSeen);
@@ -1171,6 +1223,7 @@ final class Engine {
                 long t100 = c.optLong("t100", -1);
                 ch80Elapsed = t80 >= 0 ? now - t80 - gapMs : NOT_REACHED;
                 ch100Elapsed = t100 >= 0 ? now - t100 - gapMs : NOT_REACHED;
+                ch100Mas = c.optDouble("mas100", -1.0);
                 chGap = c.optBoolean("gap", false);
                 chPlug = c.optInt("plug", plugged);
                 chFullSeen = c.optBoolean("full", false);

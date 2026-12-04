@@ -1,6 +1,6 @@
 # BatteryX
 
-**BatteryX** is a lightweight, local-first Android battery analytics app built around direct hardware measurements and transparent statistics. It tracks screen-on time, standby drain, real battery health, charging curves, cycle wear, and battery temperature in a pure AMOLED-black interface—with zero ads, zero telemetry, zero third-party runtime libraries, and an APK under 170 KB.
+**BatteryX** is a lightweight, local-first Android battery analytics app built around direct hardware measurements and transparent statistics. It tracks screen-on time, standby drain, real battery health, charging curves, cycle wear, and battery temperature in a pure AMOLED-black interface—with zero ads, zero telemetry, zero third-party runtime libraries, and an APK under 180 KB.
 
 ## Screenshots
 
@@ -67,11 +67,11 @@ Everything lives inside a compact, pure-AMOLED 4-tab dashboard with interactive 
 
 - BatteryX does **not** hold a wake lock when unplugged and screen-off, so the phone sleeps naturally.
 - Standby drain uses the hardware fuel gauge's charge counter when verified as a real sensor measurement; otherwise it falls back to whole-percentage drop once enough standby time or drop accumulates.
-- **Deep sleep share** measures exact kernel CPU sleep (`elapsedRealtime − uptimeMillis`) so even brief sub-minute sleep naps are counted cleanly without letting wake-up spikes contaminate standby drain or discharge cross-checks.
+- **Deep sleep share & drain split:** Measures exact kernel CPU sleep (`elapsedRealtime − uptimeMillis`) so even brief sub-minute sleep naps are counted cleanly without letting wake-up spikes contaminate standby drain or discharge cross-checks, and splits screen-off awake `mA` from residual deep-sleep `mA` (capped at the awake drain rate).
 
 ### Battery Health & Cross-Check Confidence
 
-- **Edge-to-edge charge capacity:** During charging, BatteryX integrates measured current between the widest clean, pause-free interior battery-percentage transitions (`mAh ÷ % gained × 100`).
+- **Edge-to-edge charge capacity:** During charging, BatteryX integrates measured current between the widest clean, pause-free interior battery-percentage transitions (`mAh ÷ % gained × 100`). Extra energy absorbed after reaching 100% during CV top-off (`overcharge_mah`) is logged separately so it never biases partial-vs-full capacity estimates.
 - **Pause, bypass & coverage guard:** Pauses longer than 60 seconds and implicit bypass/charge-limit holds (`< 50 mA` below 95%) automatically release the wake lock and split the measurement run so overnight holds never inflate capacity. Sessions must also achieve at least 98% measurement coverage between edges.
 - **Outlier rejection & early readings:** Valid sessions within your health window (default 30 days, minimum 50% gain with a 20% early fallback) are weighted by their measured span, with a 3-session early outlier guard and MAD filtering once 4 or more sessions exist.
 - **Multi-source cross-check & uncertainty budget:** Charge-measured capacity is cross-checked against independent discharge-measured capacity, a multi-level hardware fuel gauge tracker (8+ distinct levels with half-percent quantization alignment), and Android 14+'s native State of Health (`1–99%`, ignoring `100%` stubs). Confidence (`±2%`) combines random session-to-session scatter (Student's *t* distribution) with systematic sensor gain and cross-check offset uncertainty.
@@ -80,12 +80,12 @@ Everything lives inside a compact, pure-AMOLED 4-tab dashboard with interactive 
 
 ### Cycle Count & Time to 80% Health
 
-- Reads Android 14+'s hardware cycle count when genuinely supported (filtering out stuck-at-zero HAL stubs) alongside BatteryX's own tracked full-charge cycles and chemistry-aware (Li-ion / Silicon-Carbon) wear cycles.
+- Reads Android 14+'s hardware cycle count when genuinely supported (filtering out stuck-at-zero HAL stubs) alongside BatteryX's own tracked full-charge cycles, normalized voltage- and temperature-weighted wear cycles (`0% → 100%` at room temperature = `1.00` cycle, `0% → 80% ≈ 0.19` cycles for modern Li-ion and Silicon-Carbon packs), and charge wear efficiency.
 - Estimates remaining time until 80% health using your rated cycle pace plus calendar ageing (`2.5%/yr`), and automatically switches to a temperature-adjusted robust least-squares wear trend once at least 30 days of statistically significant measured decline exist.
 
 ### Self-Calibrating Sensors & Hardware Quirk Recovery
 
-Android devices vary widely in how they report battery telemetry. BatteryX automatically calibrates current unit (`µA` vs. `mA`) and polarity, rejects broken sentinel/spike readings (`> 25 A`), safely falls back to `CURRENT_AVERAGE` when `CURRENT_NOW` is missing or stuck at zero, auto-detects `CHARGE_COUNTER` (`µAh` vs. `mAh`), `PowerProfile` (`µAh` vs. `mAh`), whole-`°C` temperature kernels, and volt/stub voltage extras, and lets you manually recalibrate from Settings at any time.
+Android devices vary widely in how they report battery telemetry. BatteryX automatically calibrates current unit (`µA` vs. `mA`) and polarity, rejects broken sentinel/spike readings (`> 25 A`), safely falls back to `CURRENT_AVERAGE` when `CURRENT_NOW` is missing or stuck at zero, prioritizes vendor-overlaid `PowerProfile` capacity over AOSP `1,000 mAh` stubs, auto-detects `CHARGE_COUNTER` (`µAh` vs. `mAh`), whole-`°C` temperature kernels, and Float/Double/microvolt/stub voltage extras, recovers automatically via sticky broadcast polling if an OEM ROM stalls battery broadcasts, and lets you manually recalibrate from Settings at any time.
 
 ---
 

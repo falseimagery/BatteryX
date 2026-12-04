@@ -678,6 +678,7 @@ final class Stats {
         boolean liveOff = l.segOpen && !l.segScreenOn;
         long offDur = c.offSot.durMs + (liveOff ? l.liveDur : 0);
         long offMs = c.offSot.ms + (liveOff ? l.segMs : 0);
+        double offAwakeMah = (c.offSot.mas + (liveOff ? l.segMas : 0)) / 3600.0;
         double offPct = Math.max(0, -(c.offSot.pct + (liveOff ? l.segPct : 0)));
         s.offDurWindow = offDur;
         long sleepDur = c.offSot.sleepDurMs + (liveOff ? l.liveDur : 0);
@@ -687,6 +688,7 @@ final class Stats {
         } else if (s.currentSupported && offDur >= 10 * 60_000L) {
             s.deepSleepFraction = Math.max(0.0, Math.min(1.0, (offDur - offMs) / (double) offDur));
         }
+        boolean resolved = false;
         if (s.gaugeTrusted) {
             double ccMah = c.offSot.ccMah;
             long ccDur = c.offSot.ccDurMs;
@@ -697,18 +699,23 @@ final class Stats {
             if (ccDur >= MIN_OFF_MS && ccMah > 0) {
                 double gaugeScale = l.gaugeSummary != null && l.gaugeSummary.cellScale > 1
                         ? l.gaugeSummary.cellScale : 1.0;
-                double ccDesignMah = ccMah * gaugeScale;
-                double sensorPerPct = s.perPctMah;
-                double designPerPct = sensorPerPct * Math.max(1, s.cellScale);
-                s.offMa = ccDesignMah / (ccDur / (double) HOUR_MS);
-                s.offPctPerHour = designPerPct > 0 ? s.offMa / designPerPct : Double.NaN;
+                double ccSensorMah = ccMah * gaugeScale / Math.max(1, s.cellScale);
+                s.offMa = ccSensorMah / (ccDur / (double) HOUR_MS);
+                s.offPctPerHour = s.perPctMah > 0 ? s.offMa / s.perPctMah : Double.NaN;
                 s.offFromGauge = true;
-                return;
+                resolved = true;
             }
         }
-        if (offDur >= MIN_OFF_MS && (offPct >= 2 || offDur >= 6 * HOUR_MS)) {
+        if (!resolved && offDur >= MIN_OFF_MS && (offPct >= 2 || offDur >= 6 * HOUR_MS)) {
             s.offPctPerHour = offPct / (offDur / (double) HOUR_MS);
             s.offMa = s.offPctPerHour * s.perPctMah;
+        }
+        if (s.currentSupported) {
+            long effectiveSleepMs = !Double.isNaN(s.deepSleepFraction)
+                    ? Math.round(offDur * s.deepSleepFraction) : 0;
+            double[] split = Calc.standbySplit(offDur, effectiveSleepMs, offMs, offAwakeMah, s.offMa);
+            s.offAwakeMa = split[0];
+            s.deepSleepMa = split[1];
         }
     }
 
@@ -717,14 +724,18 @@ final class Stats {
         double wearTotal = 0;
         for (Db.Charge ch : c.charges) {
             total += Math.max(0, ch.endLevel - ch.startLevel) / 100.0;
-            wearTotal += Calc.wearCycles(ch.startLevel, ch.endLevel, l.siliconCarbon);
+            wearTotal += Calc.wearCycles(ch.startLevel, ch.endLevel, l.siliconCarbon, ch.tempC);
         }
         if (l.chargeActive) {
             total += Math.max(0, l.level - l.chStartLevel) / 100.0;
-            wearTotal += Calc.wearCycles(l.chStartLevel, l.level, l.siliconCarbon);
+            double liveTemp = l.tempReported ? l.tempDeciC / 10.0 : Double.NaN;
+            wearTotal += Calc.wearCycles(l.chStartLevel, l.level, l.siliconCarbon, liveTemp);
         }
         s.cyclesTotal = total;
         s.wearCyclesTotal = wearTotal;
+        if (wearTotal > 0.01 && total > 0) {
+            s.chargeEfficiency = total / wearTotal;
+        }
         // Guard against Android 14+ HAL stubs that permanently report EXTRA_CYCLE_COUNT = 0.
         s.phoneCyclesValid = l.phoneCycles > 0 || (l.phoneCycles == 0 && total < 2.0);
         s.firstDataWall = c.firstData;
@@ -738,10 +749,13 @@ final class Stats {
                 s.cyclesPerDay = (l.phoneCycles - l.firstPhoneCycles) / hwDays;
             }
         }
-        if (Double.isNaN(s.cyclesPerDay) && c.firstData >= 0) {
+        if (c.firstData >= 0) {
             double spanDays = (l.nowWall - c.firstData) / (double) DAY_MS;
             if (spanDays >= 1) {
-                s.cyclesPerDay = total / spanDays;
+                if (Double.isNaN(s.cyclesPerDay)) {
+                    s.cyclesPerDay = total / spanDays;
+                }
+                s.wearCyclesPerDay = wearTotal / spanDays;
             }
         }
 

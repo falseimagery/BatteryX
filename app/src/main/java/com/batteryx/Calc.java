@@ -972,26 +972,107 @@ final class Calc {
         return totalMs > 0 ? Math.round(totalMs) : fallback;
     }
 
+    // Reference open-circuit voltage curves (V) at 0%, 10%, ..., 100% SoC for modern smartphone Li-ion (4.40 V)
+    // and Silicon-Carbon (4.45 V) cells, grounding the 0.1 V ≈ 2× cathode-voltage cyclic wear law.
+    private static final double[] OCV_LI_ION = {
+            3.40, 3.66, 3.74, 3.79, 3.83, 3.88, 3.95, 4.05, 4.16, 4.28, 4.40
+    };
+    private static final double[] OCV_SI_C = {
+            3.20, 3.55, 3.70, 3.78, 3.85, 3.93, 4.03, 4.12, 4.21, 4.33, 4.45
+    };
+
+    /** Interpolated reference cell open-circuit voltage (V) at {@code soc} (0–100%). */
+    static double cellOcvVolts(int soc, boolean siliconCarbon) {
+        int p = Math.max(0, Math.min(100, soc));
+        double[] tbl = siliconCarbon ? OCV_SI_C : OCV_LI_ION;
+        int idx = p / 10;
+        if (idx >= 10) {
+            return tbl[10];
+        }
+        double frac = (p - idx * 10) / 10.0;
+        return tbl[idx] + frac * (tbl[idx + 1] - tbl[idx]);
+    }
+
     /**
-     * Chemistry-aware equivalent wear cycles for charging from {@code startLevel} to {@code endLevel}.
-     * Charging below the cathode-stress knee (70% Li-ion, 65% Silicon-Carbon) counts 1× per percent (100% = 1.0
-     * cycle); each percent above the knee applies exponential voltage stress up to 10× (Li-ion) or 15× (Si-C).
+     * Cumulative normalised cyclic wear W(p) from 0% to {@code soc} at nominal room temperature:
+     * W(0) = 0.0 and W(100) = 1.00 full wear cycle. Above the cathode-stress knee (65% Li-ion, 60% Si-C),
+     * wear doubles with each +0.10 V (+0.09 V for Si-C); below the knee it rises linearly from 0.
+     */
+    static double cumulativeWear(int soc, boolean siliconCarbon) {
+        int p = Math.max(0, Math.min(100, soc));
+        if (p == 0) {
+            return 0.0;
+        }
+        int knee = siliconCarbon ? 60 : 65;
+        double vMax = siliconCarbon ? OCV_SI_C[10] : OCV_LI_ION[10];
+        double vDouble = siliconCarbon ? 0.09 : 0.10;
+        if (p >= knee) {
+            return Math.pow(2.0, (cellOcvVolts(p, siliconCarbon) - vMax) / vDouble);
+        }
+        double wKnee = Math.pow(2.0, (cellOcvVolts(knee, siliconCarbon) - vMax) / vDouble);
+        return wKnee * (p / (double) knee);
+    }
+
+    /**
+     * Arrhenius thermal aging multiplier during charging: 1.0× across 10–32 °C (or when temperature is unknown),
+     * doubling every 15 °C above 32 °C (capped at 3.0×) and penalising cold lithium-plating risk below 10 °C
+     * (capped at 2.5×).
+     */
+    static double thermalWearMultiplier(double tempC) {
+        if (Double.isNaN(tempC)) {
+            return 1.0;
+        }
+        if (tempC > 32.0) {
+            return Math.min(3.0, Math.pow(2.0, (tempC - 32.0) / 15.0));
+        }
+        if (tempC < 10.0) {
+            return Math.min(2.5, 1.0 + (10.0 - tempC) * 0.08);
+        }
+        return 1.0;
+    }
+
+    /**
+     * Normalised chemistry-aware wear cycles for charging from {@code startLevel} to {@code endLevel} at nominal
+     * temperature (0% → 100% = 1.00 wear cycle; 0% → 80% ≈ 0.19 wear cycles).
      */
     static double wearCycles(int startLevel, int endLevel, boolean siliconCarbon) {
+        return wearCycles(startLevel, endLevel, siliconCarbon, Double.NaN);
+    }
+
+    /**
+     * Normalised voltage-stress wear cycles scaled by charging temperature ({@link #thermalWearMultiplier}).
+     */
+    static double wearCycles(int startLevel, int endLevel, boolean siliconCarbon, double tempC) {
         int s = Math.max(0, Math.min(100, startLevel));
         int e = Math.max(0, Math.min(100, endLevel));
         if (e <= s) {
-            return 0;
+            return 0.0;
         }
-        double knee = siliconCarbon ? 65.0 : 70.0;
-        double cap = siliconCarbon ? 15.0 : 10.0;
-        double sum = 0;
-        for (int p = s + 1; p <= e; p++) {
-            double excess = p - knee;
-            double mult = excess > 0 ? Math.min(cap, Math.exp(excess / 12.0)) : 1.0;
-            sum += mult;
+        double base = cumulativeWear(e, siliconCarbon) - cumulativeWear(s, siliconCarbon);
+        return Math.max(0.0, base) * thermalWearMultiplier(tempC);
+    }
+
+    /**
+     * Splits total screen-off standby drain into screen-off awake mA (directly measured while the CPU was awake
+     * with the screen off) and residual deep-sleep mA, bounded so deep-sleep drain rate can never exceed the
+     * screen-off awake drain rate. Returns {awakeMa, deepSleepMa}, either NaN when data is insufficient.
+     */
+    static double[] standbySplit(long offDurMs, long sleepMs, long awakeMeasMs, double awakeMah, double totalOffMa) {
+        double awakeMa = Double.NaN;
+        if (awakeMeasMs >= 5 * 60_000L && awakeMah > 0) {
+            awakeMa = awakeMah / (awakeMeasMs / HOUR_MS);
         }
-        return sum / 100.0;
+        double deepSleepMa = Double.NaN;
+        if (!Double.isNaN(totalOffMa) && totalOffMa >= 0 && !Double.isNaN(awakeMa)
+                && offDurMs >= 30 * 60_000L && sleepMs >= 10 * 60_000L && sleepMs <= offDurMs) {
+            long awakeDurMs = offDurMs - sleepMs;
+            double totalOffMah = totalOffMa * (offDurMs / HOUR_MS);
+            double awakeEstMah = awakeMa * (awakeDurMs / HOUR_MS);
+            double residualMah = Math.max(0.0, totalOffMah - awakeEstMah);
+            double rawSleepMa = residualMah / (sleepMs / HOUR_MS);
+            deepSleepMa = Math.min(rawSleepMa, awakeMa);
+        }
+        return new double[]{awakeMa, deepSleepMa};
     }
 
     /** Instantaneous battery power in Watts from current (mA, signed) and pack voltage (mV); NaN if unavailable. */

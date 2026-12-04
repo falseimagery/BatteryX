@@ -37,14 +37,31 @@ public class SensorNormalizerTest {
     }
 
     @Test
-    public void voltageNormalizesVoltsToMillivolts() {
+    public void voltageNormalizesVoltsMicrovoltsAndMillivolts() {
         assertEquals(4230, SensorNormalizer.normalizeVoltageMv(4230));
         assertEquals(8400, SensorNormalizer.normalizeVoltageMv(8400));
         assertEquals(4000, SensorNormalizer.normalizeVoltageMv(4));
         assertEquals(8000, SensorNormalizer.normalizeVoltageMv(8));
+        // Fractional Volts (OEM Float/Double extra) preserve millivolt precision
+        assertEquals(4230, SensorNormalizer.normalizeVoltageMv(4.23));
+        assertEquals(8420, SensorNormalizer.normalizeVoltageMv(8.42));
+        // Microvolts scale down cleanly to millivolts
+        assertEquals(4230, SensorNormalizer.normalizeVoltageMv(4_230_000));
+        assertEquals(8450, SensorNormalizer.normalizeVoltageMv(8_450_000));
         assertEquals(0, SensorNormalizer.normalizeVoltageMv(0));
+        assertEquals(0, SensorNormalizer.normalizeVoltageMv(Double.NaN));
         assertEquals(0, SensorNormalizer.normalizeVoltageMv(500)); // impossible 0.5 V
         assertEquals(0, SensorNormalizer.normalizeVoltageMv(50_000)); // impossible 50 V
+        assertEquals(0, SensorNormalizer.normalizeVoltageMv(20_000_000)); // impossible 20 V in µV
+    }
+
+    @Test
+    public void designCapacityPicksRealValueOverAospStub() {
+        assertEquals(5000, DesignCapacity.pickBestDesignMah(5000, 1000, 1000));
+        assertEquals(4500, DesignCapacity.pickBestDesignMah(1000, 4500, 1000));
+        assertEquals(4800, DesignCapacity.pickBestDesignMah(0, 1000, 4800));
+        assertEquals(1000, DesignCapacity.pickBestDesignMah(0, 0, 1000));
+        assertEquals(0, DesignCapacity.pickBestDesignMah(0, 0, 0));
     }
 
     @Test

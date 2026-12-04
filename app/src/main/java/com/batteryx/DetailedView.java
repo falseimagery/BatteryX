@@ -575,18 +575,26 @@ final class DetailedView {
             String srcName = Lang.s(srcRes[Math.max(0, Math.min(srcRes.length - 1, s.perPctSource))]);
             CharSequence r0 = pairMa(onRateStr, s.drainMa);
             CharSequence r1 = pairMa(Fmt.pctPerHour(s.offPctPerHour, 2), s.offMa);
+            boolean hasSplit = !Double.isNaN(s.offAwakeMa) || !Double.isNaN(s.deepSleepMa);
+            CharSequence rSplit = hasSplit
+                    ? pair(Double.isNaN(s.offAwakeMa) ? "—" : Fmt.ma(s.offAwakeMa),
+                    Double.isNaN(s.deepSleepMa) ? "—" : Fmt.ma(s.deepSleepMa))
+                    : "";
             CharSequence r2 = pair(Fmt.duration(s.onDurWindow), Fmt.duration(s.offDurWindow));
             CharSequence r3 = pair(Fmt.mah(s.onMahWindow), Fmt.pct(s.onPctWindow, 0));
             CharSequence r4 = pair(Fmt.num(s.perPctMah, 1) + " mAh", srcName);
-            String key = "ov0|" + r0 + "|" + r1 + "|" + r2 + "|" + r3 + "|" + r4;
+            String key = "ov0|" + hasSplit + "|" + r0 + "|" + r1 + "|" + rSplit + "|" + r2 + "|" + r3 + "|" + r4;
             if (!key.equals(accBodyKey[0])) {
                 accBodyKey[0] = key;
                 accBody[0].removeAllViews();
-                addStatRow(accBody[0], Lang.s(R.string.screen_on_drain), r0);
-                addStatRow(accBody[0], Lang.s(R.string.standby_drain), r1);
-                addStatRow(accBody[0], Lang.s(R.string.dm_row_active_win), r2);
-                addStatRow(accBody[0], Lang.s(R.string.dm_row_energy_win), r3);
-                addStatRow(accBody[0], Lang.s(R.string.dm_row_per_pct), r4);
+                addStatRow(accBody[0], Lang.s(R.string.screen_on_drain), r0, hasSplit);
+                addStatRow(accBody[0], Lang.s(R.string.standby_drain), r1, hasSplit);
+                if (hasSplit) {
+                    addStatRow(accBody[0], Lang.s(R.string.dm_row_standby_split), rSplit, true);
+                }
+                addStatRow(accBody[0], Lang.s(R.string.dm_row_active_win), r2, hasSplit);
+                addStatRow(accBody[0], Lang.s(R.string.dm_row_energy_win), r3, hasSplit);
+                addStatRow(accBody[0], Lang.s(R.string.dm_row_per_pct), r4, hasSplit);
             }
         }
 
@@ -770,19 +778,24 @@ final class DetailedView {
         if (open == 2) {
             String r0 = s.phoneCyclesValid ? String.valueOf(s.phoneCycles) : "—";
             CharSequence r1 = pair(Fmt.num(s.cyclesTotal, 1), perDay);
+            CharSequence rWear = s.wearCyclesTotal > 0.01
+                    ? pair(Lang.s(R.string.dm_wear_eq_val, Fmt.num(s.wearCyclesTotal, 1)),
+                    Double.isNaN(s.chargeEfficiency) ? "" : Fmt.num(s.chargeEfficiency, 1) + "×")
+                    : "—";
             String r2 = reliableSlope ? formatSlopeYr(s.trendSlopePerDay) : "—";
             String r3 = formatTempCoeff(s, f);
             String r4 = s.daysTo80 >= 0
                     ? Lang.s(s.wearFromTrend ? R.string.dm_trend_basis : R.string.dm_rated_basis) : "—";
-            String key = "hl2|" + f + "|" + r0 + "|" + r1 + "|" + r2 + "|" + r3 + "|" + r4;
+            String key = "hl2|" + f + "|" + r0 + "|" + r1 + "|" + rWear + "|" + r2 + "|" + r3 + "|" + r4;
             if (!key.equals(accBodyKey[2])) {
                 accBodyKey[2] = key;
                 accBody[2].removeAllViews();
-                addStatRow(accBody[2], Lang.s(R.string.dm_row_hw_cycles), r0);
-                addStatRow(accBody[2], Lang.s(R.string.dm_row_app_cycles), r1);
-                addStatRow(accBody[2], Lang.s(R.string.dm_row_slope), r2);
-                addStatRow(accBody[2], Lang.s(R.string.dm_row_temp_coeff), r3);
-                addStatRow(accBody[2], Lang.s(R.string.dm_row_proj_src), r4);
+                addStatRow(accBody[2], Lang.s(R.string.dm_row_hw_cycles), r0, true);
+                addStatRow(accBody[2], Lang.s(R.string.dm_row_app_cycles), r1, true);
+                addStatRow(accBody[2], Lang.s(R.string.dm_row_wear_eq), rWear, true);
+                addStatRow(accBody[2], Lang.s(R.string.dm_row_slope), r2, true);
+                addStatRow(accBody[2], Lang.s(R.string.dm_row_temp_coeff), r3, true);
+                addStatRow(accBody[2], Lang.s(R.string.dm_row_proj_src), r4, true);
             }
         }
     }
@@ -863,8 +876,10 @@ final class DetailedView {
         if (open == 0) {
             if (sel != null) {
                 CharSequence r0 = pair(sel.startLevel + "→" + sel.endLevel + "%", plugName(sel.plug));
-                CharSequence r1 = pair(sel.fullMs > 0 ? Fmt.duration(sel.fullMs) : "—",
-                        Lang.s(R.string.dm_plugged_dur, Fmt.duration(sel.durMs)));
+                String r1Sub = sel.fullMs > 0 && sel.overchargeMah >= 10.0
+                        ? Lang.s(R.string.dm_overcharge_mah, Fmt.mah(sel.overchargeMah))
+                        : Lang.s(R.string.dm_plugged_dur, Fmt.duration(sel.durMs));
+                CharSequence r1 = pair(sel.fullMs > 0 ? Fmt.duration(sel.fullMs) : "—", r1Sub);
                 double dispCap = sel.capacity > 0 ? sel.capacity * Math.max(1, s.cellScale) : -1;
                 CharSequence r2 = pair(Fmt.mah(sel.mah), dispCap > 0 ? Fmt.mah(dispCap) : "—");
                 CharSequence r3 = sel.avgMa > 0 ? pair(Fmt.ma(sel.avgMa), "/ " + Fmt.ma(sel.peakMa)) : "—";
