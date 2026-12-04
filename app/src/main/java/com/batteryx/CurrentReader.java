@@ -26,6 +26,14 @@ final class CurrentReader {
     interface Source {
         /** CURRENT_NOW as the device reports it, or Integer.MIN_VALUE when the property is unavailable. */
         int currentNow();
+
+        /**
+         * Optional CURRENT_AVERAGE fallback for devices where CURRENT_NOW is missing, sentinel, or stuck at zero
+         * while current must be flowing. Returns Integer.MIN_VALUE when unavailable.
+         */
+        default int currentAverage() {
+            return Integer.MIN_VALUE;
+        }
     }
 
     private static final String PREF_UNIT = "cal_unit_mul";
@@ -35,6 +43,8 @@ final class CurrentReader {
     private static final int SIGN_SAMPLES = 20;
     /** Consecutive zero readings, taken only when current cannot legitimately be zero. */
     private static final int ZERO_SAMPLES = 60;
+    /** Consecutive must-flow zero readings before falling back to CURRENT_AVERAGE. */
+    private static final int AVG_FALLBACK_ZEROS = 5;
     /** Above this level a charger may genuinely have stopped pushing current. */
     private static final int TAPER_LEVEL = 95;
     /** Below this level an actively charging battery takes hundreds of mA, so it may vote on unit and sign. */
@@ -69,6 +79,8 @@ final class CurrentReader {
     /** The property works but only ever answers zero, so it measures nothing. */
     private boolean readsZero;
     private int zeroRun;
+    /** Consecutive must-flow ticks where CURRENT_NOW returned 0 (triggers safe CURRENT_AVERAGE fallback). */
+    private int nowZeroRun;
     /** The last reading's unit was known, so its magnitude is real. */
     private boolean lastValid;
 
@@ -129,17 +141,47 @@ final class CurrentReader {
      */
     long read(boolean plugged, boolean screenOn, int level, int status, boolean chargeSafe) {
         lastValid = false;
-        int raw;
+        int rawNow;
         try {
-            raw = source.currentNow();
+            rawNow = source.currentNow();
         } catch (RuntimeException e) {
-            raw = Integer.MIN_VALUE;
+            rawNow = Integer.MIN_VALUE;
         }
-        if (raw == Integer.MIN_VALUE) {
-            supported = false;
-            return 0;
+        boolean charging = plugged && status == BatteryManager.BATTERY_STATUS_CHARGING && level >= 0;
+        // Screen on while unplugged, or actively charging well below full, must draw current. A long run of
+        // zeros in those conditions means the device answers the property without measuring.
+        boolean mustFlow = (screenOn && !plugged) || (charging && level < TAPER_LEVEL);
+
+        int raw = rawNow;
+        boolean nowSentinel = rawNow == Integer.MIN_VALUE || rawNow == Integer.MAX_VALUE;
+        if (nowSentinel) {
+            nowZeroRun = 0;
+            int avg = readAverageSafe();
+            if (avg == Integer.MIN_VALUE || avg == Integer.MAX_VALUE) {
+                supported = false;
+                return 0;
+            }
+            raw = avg;
+        } else if (rawNow == 0) {
+            if (mustFlow) {
+                if (++nowZeroRun >= AVG_FALLBACK_ZEROS) {
+                    int avg = readAverageSafe();
+                    if (avg != 0 && avg != Integer.MIN_VALUE && avg != Integer.MAX_VALUE) {
+                        raw = avg;
+                    }
+                }
+            } else {
+                nowZeroRun = 0;
+            }
+        } else {
+            nowZeroRun = 0;
         }
         supported = true;
+
+        // Reject physically impossible raw glitches (> 25 A even in µA) before they touch calibration or integration.
+        if (Math.abs((long) raw) > SensorNormalizer.MAX_PLAUSIBLE_UA) {
+            return 0;
+        }
 
         if (raw != 0 && readsZero) {
             // A real reading: the earlier run of zeros was a pause, not a dead sensor.
@@ -148,10 +190,6 @@ final class CurrentReader {
             prefs.edit().remove(PREF_ZERO).apply();
         }
 
-        boolean charging = plugged && status == BatteryManager.BATTERY_STATUS_CHARGING && level >= 0;
-        // Screen on while unplugged, or actively charging well below full, must draw current. A long run of
-        // zeros in those conditions means the device answers the property without measuring.
-        boolean mustFlow = (screenOn && !plugged) || (charging && level < TAPER_LEVEL);
         if (!readsZero && mustFlow) {
             if (raw == 0) {
                 if (++zeroRun >= ZERO_SAMPLES) {
@@ -214,6 +252,9 @@ final class CurrentReader {
         boolean unitKnown = unitMul != 0 || (!plugged && mag > MA_LIMIT);
         int mul = unitMul != 0 ? unitMul : (mag > MA_LIMIT ? 1 : 1000);
         long ua = (long) raw * mul;
+        if (Math.abs(ua) > SensorNormalizer.MAX_PLAUSIBLE_UA) {
+            return 0;
+        }
 
         if (unitKnown && inverted < 0) {
             long m = Math.abs(ua);
@@ -252,6 +293,14 @@ final class CurrentReader {
         return inverted == 1 ? -ua : ua;
     }
 
+    private int readAverageSafe() {
+        try {
+            return source.currentAverage();
+        } catch (RuntimeException e) {
+            return Integer.MIN_VALUE;
+        }
+    }
+
     void recalibrate() {
         unitMul = 0;
         inverted = -1;
@@ -263,6 +312,7 @@ final class CurrentReader {
         wrongSignRun = 0;
         readsZero = false;
         zeroRun = 0;
+        nowZeroRun = 0;
         lastValid = false;
         prefs.edit().remove(PREF_UNIT).remove(PREF_INVERTED).remove(PREF_ZERO).apply();
     }

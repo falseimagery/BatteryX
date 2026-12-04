@@ -44,7 +44,19 @@ final class Calc {
 
     /** Rejects estimates outside 30%-150% of design (no plausibility gate without a design value). */
     static boolean plausible(double capacityMah, int designMah) {
-        return designMah <= 0 || (capacityMah >= designMah * 0.3 && capacityMah <= designMah * 1.5);
+        return plausible(capacityMah, designMah, false);
+    }
+
+    /**
+     * Rejects implausible capacity estimates. On 2S dual-cell packs, raw pack current measures half the
+     * 1S-equivalent design capacity, so the lower floor relaxes from 30% to 20% before cell scaling.
+     */
+    static boolean plausible(double capacityMah, int designMah, boolean dualCell) {
+        if (designMah <= 0) {
+            return true;
+        }
+        double floor = dualCell ? 0.20 : 0.30;
+        return capacityMah >= designMah * floor && capacityMah <= designMah * 1.5;
     }
 
     /**
@@ -56,6 +68,11 @@ final class Calc {
      * @param toMas   charge counted when toLevel was first reached
      */
     static double edgeCapacity(int fromLevel, double fromMas, int toLevel, double toMas, int designMah) {
+        return edgeCapacity(fromLevel, fromMas, toLevel, toMas, designMah, false);
+    }
+
+    static double edgeCapacity(int fromLevel, double fromMas, int toLevel, double toMas, int designMah,
+                               boolean dualCell) {
         int pct = toLevel - fromLevel;
         if (fromLevel < 0 || pct < MIN_ESTIMATE_PCT) {
             return -1;
@@ -65,16 +82,20 @@ final class Calc {
             return -1;
         }
         double est = mah / (pct / 100.0);
-        return plausible(est, designMah) ? est : -1;
+        return plausible(est, designMah, dualCell) ? est : -1;
     }
 
     /** Capacity from discharge: measured mAh ÷ (% dropped / 100), or -1 with too little data or implausible. */
     static double dischargeCapacity(double mah, double pct, int designMah) {
+        return dischargeCapacity(mah, pct, designMah, false);
+    }
+
+    static double dischargeCapacity(double mah, double pct, int designMah, boolean dualCell) {
         if (pct < MIN_DISCHARGE_PCT || mah <= 0) {
             return -1;
         }
         double cap = mah / pct * 100.0;
-        return plausible(cap, designMah) ? cap : -1;
+        return plausible(cap, designMah, dualCell) ? cap : -1;
     }
 
     /** What the fuel gauge's charge counter implies about the full capacity, and whether it measures anything. */
@@ -281,7 +302,34 @@ final class Calc {
         }
         boolean[] keep = new boolean[n];
         Arrays.fill(keep, true);
-        if (n >= 4) {
+        if (n == 3) {
+            // Early 3-session outlier guard: when two sessions agree closely (≤ 3%) and the third sits > 12%
+            // away from them, reject the lone rogue session instead of letting it drag the early health average.
+            int lo = 0, hi = 0;
+            for (int i = 1; i < 3; i++) {
+                if (caps[i] < caps[lo]) {
+                    lo = i;
+                }
+                if (caps[i] > caps[hi]) {
+                    hi = i;
+                }
+            }
+            if (lo != hi) {
+                int midIdx = 3 - lo - hi;
+                double dLo = caps[midIdx] - caps[lo];
+                double dHi = caps[hi] - caps[midIdx];
+                int loneIdx = dLo <= dHi ? hi : lo;
+                double pairA = dLo <= dHi ? caps[lo] : caps[midIdx];
+                double pairB = dLo <= dHi ? caps[midIdx] : caps[hi];
+                double pairMid = (pairA + pairB) / 2.0;
+                if (pairMid > 0
+                        && Math.abs(pairB - pairA) / pairMid <= 0.03
+                        && Math.abs(caps[loneIdx] - pairMid) / pairMid > 0.12) {
+                    keep[loneIdx] = false;
+                    h.outliers = 1;
+                }
+            }
+        } else if (n >= 4) {
             double med = median(caps);
             double[] dev = new double[n];
             for (int i = 0; i < n; i++) {
@@ -848,6 +896,102 @@ final class Calc {
         double cvFactor = cvPct > 0 ? (Math.exp(cvPct / 15.0) - 1.0) / (cvPct / 15.0) : 1.0;
         double effectiveMah = (ccPct + cvPct * cvFactor) * perPctMah;
         return Math.round(effectiveMah / chargeMa * HOUR_MS);
+    }
+
+    /** Number of 5%-SoC buckets spanning 0%–100% for learned non-linear charge ETA. */
+    static final int CHARGE_ETA_BUCKETS = 20;
+
+    /**
+     * Learned charging ETA using median per-5%-SoC durations from recent clean sessions of the same plug type,
+     * rescaled dynamically when the live charging current differs from the historical bucket current (so plugging
+     * into a slower or faster brick still predicts accurately while keeping the phone's real taper curve).
+     * Falls back seamlessly to {@link #chargeEtaMs} when fewer than half of the remaining buckets are learned.
+     */
+    static long learnedChargeEtaMs(int level, double liveMa, double perPctMah, long[] bucketMs, double[] bucketMa) {
+        if (level < 0 || level >= 100 || !(liveMa > 25)) {
+            return -1;
+        }
+        long fallback = chargeEtaMs(level, liveMa, perPctMah);
+        if (bucketMs == null || bucketMs.length != CHARGE_ETA_BUCKETS) {
+            return fallback;
+        }
+        int startBucket = Math.min(CHARGE_ETA_BUCKETS - 1, level / 5);
+        int totalBuckets = CHARGE_ETA_BUCKETS - startBucket;
+        int known = 0;
+        for (int b = startBucket; b < CHARGE_ETA_BUCKETS; b++) {
+            if (bucketMs[b] > 0) {
+                known++;
+            }
+        }
+        if (known * 2 < totalBuckets) {
+            return fallback;
+        }
+        // Compute live-vs-historical current scale from the current bucket (or nearest learned bucket).
+        double speedScale = 1.0;
+        if (bucketMa != null && bucketMa.length == CHARGE_ETA_BUCKETS) {
+            double refMa = 0;
+            if (bucketMa[startBucket] > 50) {
+                refMa = bucketMa[startBucket];
+            } else {
+                for (int d = 1; d < CHARGE_ETA_BUCKETS; d++) {
+                    if (startBucket - d >= 0 && bucketMa[startBucket - d] > 50) {
+                        refMa = bucketMa[startBucket - d];
+                        break;
+                    }
+                    if (startBucket + d < CHARGE_ETA_BUCKETS && bucketMa[startBucket + d] > 50) {
+                        refMa = bucketMa[startBucket + d];
+                        break;
+                    }
+                }
+            }
+            if (refMa > 50) {
+                double ratio = refMa / liveMa;
+                speedScale = Math.max(0.4, Math.min(3.0, ratio));
+            }
+        }
+        double totalMs = 0;
+        for (int b = startBucket; b < CHARGE_ETA_BUCKETS; b++) {
+            int bStart = b == startBucket ? level : b * 5;
+            int bEnd = (b + 1) * 5;
+            double frac = (bEnd - bStart) / 5.0;
+            if (bucketMs[b] > 0) {
+                totalMs += bucketMs[b] * frac * speedScale;
+            } else if (perPctMah > 0) {
+                // Fill any unlearned bucket using the analytical CV model over just that 5% slice.
+                long toEnd = chargeEtaMs(bStart, liveMa, perPctMah);
+                long afterEnd = bEnd < 100 ? chargeEtaMs(bEnd, liveMa, perPctMah) : 0;
+                if (toEnd > afterEnd) {
+                    totalMs += (toEnd - afterEnd);
+                } else {
+                    return fallback;
+                }
+            } else {
+                return fallback;
+            }
+        }
+        return totalMs > 0 ? Math.round(totalMs) : fallback;
+    }
+
+    /**
+     * Chemistry-aware equivalent wear cycles for charging from {@code startLevel} to {@code endLevel}.
+     * Charging below the cathode-stress knee (70% Li-ion, 65% Silicon-Carbon) counts 1× per percent (100% = 1.0
+     * cycle); each percent above the knee applies exponential voltage stress up to 10× (Li-ion) or 15× (Si-C).
+     */
+    static double wearCycles(int startLevel, int endLevel, boolean siliconCarbon) {
+        int s = Math.max(0, Math.min(100, startLevel));
+        int e = Math.max(0, Math.min(100, endLevel));
+        if (e <= s) {
+            return 0;
+        }
+        double knee = siliconCarbon ? 65.0 : 70.0;
+        double cap = siliconCarbon ? 15.0 : 10.0;
+        double sum = 0;
+        for (int p = s + 1; p <= e; p++) {
+            double excess = p - knee;
+            double mult = excess > 0 ? Math.min(cap, Math.exp(excess / 12.0)) : 1.0;
+            sum += mult;
+        }
+        return sum / 100.0;
     }
 
     /** Instantaneous battery power in Watts from current (mA, signed) and pack voltage (mV); NaN if unavailable. */

@@ -153,6 +153,7 @@
     <string name="dm_row_chg_cap">Şarjdan ölçülen kap.</string>
     <string name="dm_row_dis_cap">Deşarjdan ölçülen kap.</string>
     <string name="dm_row_gauge_cap">Gösterge tam kap.</string>
+    <string name="dm_row_os_soh">Sistem pil sağlığı</string>
     <string name="dm_row_offset_corr">Orta nokta düzeltmesi</string>
     <string name="dm_row_hw_cycles">Donanım döngü sayısı</string>
     <string name="dm_row_app_cycles">BatteryX ölçümü</string>
@@ -184,6 +185,7 @@
     <string name="dm_untrusted">Güvenilmez</string>
     <string name="dm_single_cell">1S hücre</string>
     <string name="dm_dual_cell">2S çift hücre</string>
+    <string name="dm_dual_cell_scaled">Çift hücreli (2S) pil — kapasite tasarıma göre otomatik ×2 ölçeklendi</string>
     <string name="dm_dual_cell_hint" formatted="false">Çift hücreli (2S) pil — sağlık ~%50 görünüyorsa Ayarlar\'dan kapasite girin</string>
     <string name="dm_trend_basis">Ölçülen eğilim</string>
     <string name="dm_rated_basis">Nominal hız</string>

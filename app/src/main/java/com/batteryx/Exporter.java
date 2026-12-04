@@ -53,7 +53,8 @@ final class Exporter {
                     + " health, mv, deci / 10.0 AS temp_c, screen_on, ma, cc_mah, detail FROM events ORDER BY ts, id");
             table(zip, w, engine.db, "segments.csv", "SELECT id, screen_on, start AS start_ms,"
                     + " " + iso("start") + " AS start_local, end AS end_ms, " + iso("end") + " AS end_local,"
-                    + " dur_ms, ms AS measured_ms, CASE WHEN dur_ms > 0 THEN ms * 1.0 / dur_ms END AS coverage,"
+                    + " dur_ms, CASE WHEN sleep_ms >= 0 THEN sleep_ms END AS sleep_ms,"
+                    + " ms AS measured_ms, CASE WHEN dur_ms > 0 THEN ms * 1.0 / dur_ms END AS coverage,"
                     + " mas / 3600.0 AS measured_mah, CASE WHEN ms > 0 THEN mas * 1000.0 / ms END AS avg_drain_ma,"
                     + " -pct AS pct_dropped,"
                     + " CASE WHEN cc_valid = 1 OR (cc_valid = -1 AND cc_mah >= 0) THEN cc_mah END AS gauge_drop_mah"
@@ -201,7 +202,12 @@ final class Exporter {
         sensor.put("calibrated", e.currentCalibrated());
         sensor.put("supported", s.currentSupported);
         sensor.put("gauge_trusted", s.gaugeTrusted);
+        sensor.put("gauge_distinct_levels", s.gaugeDistinctLevels);
+        sensor.put("gauge_spread_pct", nan(s.gaugeSpreadPct));
         sensor.put("dual_cell_detected", s.dualCell);
+        sensor.put("cell_scale_applied", s.cellScale);
+        sensor.put("silicon_carbon_chemistry", s.siliconCarbon);
+        sensor.put("native_soh_pct", s.nativeSohPct > 0 ? s.nativeSohPct : JSONObject.NULL);
         sensor.put("design_capacity_detected_mah", s.detectedDesignMah);
         sensor.put("design_capacity_used_mah", s.designMah);
         sensor.put("fuel_gauge_full_mah", nan(s.fuelGaugeMah > 0 ? s.fuelGaugeMah : Double.NaN));
@@ -257,6 +263,7 @@ final class Exporter {
         JSONObject health = new JSONObject();
         health.put("health_pct", nan(s.healthPct));
         health.put("capacity_mah", nan(s.healthCapacityMah > 0 ? s.healthCapacityMah : Double.NaN));
+        health.put("health_source", new String[]{"none", "charges", "charges_partial", "os_soh", "fuel_gauge"}[s.healthSource]);
         health.put("sessions_used", s.healthSamples);
         health.put("outliers_rejected", s.healthOutliers);
         health.put("standard_error_pct_points", nan(s.healthSePct));
@@ -288,6 +295,7 @@ final class Exporter {
 
         JSONObject wear = new JSONObject();
         wear.put("cycles_counted_by_batteryx", s.cyclesTotal);
+        wear.put("wear_cycles_counted_by_batteryx", s.wearCyclesTotal);
         wear.put("cycles_per_day", nan(s.cyclesPerDay));
         wear.put("first_data_ms", s.firstDataWall);
         wear.put("days_to_80pct", s.daysTo80);

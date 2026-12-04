@@ -52,6 +52,9 @@ final class Stats {
         int plugged;
         int voltageMv;
         boolean dualCell;
+        int pairedCellScale;
+        int nativeSohPct;
+        boolean siliconCarbon;
         int tempDeciC;
         boolean tempReported;
         int phoneCycles;
@@ -60,6 +63,7 @@ final class Stats {
         boolean segOpen;
         boolean segScreenOn;
         long liveDur;
+        long liveSleepMs;
         long segMs;
         double segMas;
         double segPct;
@@ -72,6 +76,7 @@ final class Stats {
         boolean currentSupported;
         boolean gaugeTrusted;
         boolean gaugeJudged;
+        GaugeTracker.Summary gaugeSummary;
         int designMah;
         int detectedDesignMah;
         long nowWall;
@@ -86,6 +91,9 @@ final class Stats {
             l.plugged = e.plugged;
             l.voltageMv = e.voltageMv;
             l.dualCell = e.dualCell;
+            l.pairedCellScale = e.pairedCellScale;
+            l.nativeSohPct = e.nativeSohPct;
+            l.siliconCarbon = e.siliconCarbon;
             l.tempDeciC = e.tempDeciC;
             l.tempReported = e.tempReported;
             l.phoneCycles = e.phoneCycles;
@@ -94,6 +102,7 @@ final class Stats {
             l.segOpen = e.segOpen;
             l.segScreenOn = e.segScreenOn;
             l.liveDur = e.segOpen ? Math.max(0, now - e.segStartElapsed) : 0;
+            l.liveSleepMs = e.segOpen ? e.liveSegSleepMs(now) : 0;
             l.segMs = e.segMs;
             l.segMas = e.segMas;
             l.segPct = e.segPct;
@@ -108,6 +117,7 @@ final class Stats {
             l.gaugeJudged = e.gaugeJudged();
             l.designMah = e.designMah();
             l.detectedDesignMah = e.detectedDesignMah;
+            l.gaugeSummary = e.gaugeTracker.evaluate(l.designMah, l.dualCell);
             return l;
         }
     }
@@ -127,8 +137,10 @@ final class Stats {
         final Db.DischargeAgg currentDischarge;
         /** Screen-on segments of the backtest span plus one data window before it, to replay predictions over. */
         final Db.OnHistory onHistory;
+        /** Learned 5%-SoC charge ETA profile for the current plug type (empty when unplugged). */
+        final Db.ChargeEtaProfile etaProfile;
 
-        Cache(Db db, Settings st, long nowWall, int revision, long key, boolean trusted) {
+        Cache(Db db, Settings st, long nowWall, int revision, long key, boolean trusted, int plug) {
             this.revision = revision;
             this.key = key;
             this.builtAt = nowWall;
@@ -141,6 +153,7 @@ final class Stats {
             gaugeDischarge = trusted ? db.discharges(true, healthSince) : new Db.DischargeAgg();
             currentDischarge = db.discharges(false, healthSince);
             onHistory = db.screenOnHistory(nowWall - SotBacktest.spanMs(sotWin) - sotWin);
+            etaProfile = plug != 0 ? db.chargeEtaProfile(plug) : new Db.ChargeEtaProfile();
         }
     }
 
@@ -207,18 +220,33 @@ final class Stats {
         DetailedData.reset();
     }
 
+    /** Minimum % gained for the partial-charge fallback when no sessions meet the user's strict threshold yet. */
+    static final int PARTIAL_FALLBACK_PCT = 20;
+    /** Minimum clean edge span required for a partial-charge fallback session. */
+    static final int PARTIAL_FALLBACK_EDGE_PCT = 15;
+
     /** A charge counts toward health when it has a valid estimate and gained at least the minimum in one go. */
     static boolean countsForHealth(Db.Charge ch, int minChargePct) {
         return ch.capacity > 0 && ch.endLevel - ch.startLevel >= minChargePct;
     }
 
-    private static synchronized Cache cache(Db db, Settings st, long nowWall, int rev, boolean trusted) {
-        long key = ((long) st.sotWindowDays() << 32) | ((long) st.healthWindowDays() << 1) | (trusted ? 1 : 0);
+    /** Fallback qualification when zero strict charges exist yet (e.g. 80%-limit users or first days after install). */
+    static boolean countsForHealthPartial(Db.Charge ch, int minChargePct) {
+        int threshold = Math.min(minChargePct, PARTIAL_FALLBACK_PCT);
+        if (!(ch.capacity > 0) || ch.endLevel - ch.startLevel < threshold) {
+            return false;
+        }
+        return ch.edgeFrom < 0 || (ch.edgeTo - ch.edgeFrom) >= PARTIAL_FALLBACK_EDGE_PCT;
+    }
+
+    private static synchronized Cache cache(Db db, Settings st, long nowWall, int rev, boolean trusted, int plug) {
+        long key = ((long) st.sotWindowDays() << 32) | ((long) st.healthWindowDays() << 8)
+                | ((long) (plug & 0x3F) << 1) | (trusted ? 1 : 0);
         Cache c = cache;
         if (c != null && c.revision == rev && c.key == key && nowWall >= c.builtAt && nowWall - c.builtAt < REFRESH_MS) {
             return c;
         }
-        c = new Cache(db, st, nowWall, rev, key, trusted);
+        c = new Cache(db, st, nowWall, rev, key, trusted, plug);
         cache = c;
         return c;
     }
@@ -266,7 +294,7 @@ final class Stats {
                 rev = Db.REVISION.get();
                 l = Live.of(e);
             }
-            c = cache(e.db, st, l.nowWall, rev, l.gaugeTrusted);
+            c = cache(e.db, st, l.nowWall, rev, l.gaugeTrusted, l.plugged);
             if (Db.REVISION.get() == rev) {
                 break;
             }
@@ -278,6 +306,8 @@ final class Stats {
         s.status = l.status;
         s.voltageMv = l.voltageMv;
         s.dualCell = l.dualCell;
+        s.siliconCarbon = l.siliconCarbon;
+        s.nativeSohPct = l.nativeSohPct;
         s.charging = l.plugged != 0;
         s.chargeStalled = l.chargeStalled;
         s.chargeFull = l.plugged != 0 && (l.chFullSeen
@@ -294,14 +324,15 @@ final class Stats {
         gauge(s, e, l, ccNow);
         // If gauge trust just changed on this compute pass, rebuild cache once with the matching trust flag.
         if (s.gaugeTrusted != l.gaugeTrusted) {
-            c = cache(e.db, st, l.nowWall, c.revision, s.gaugeTrusted);
+            c = cache(e.db, st, l.nowWall, c.revision, s.gaugeTrusted, l.plugged);
         }
         DischargePools pools = discharge(s, c, l, ccNow); // before health, which is cross-checked against it
         health(s, c, l, st, pools);
-        perPct(s);
+        perPct(s, l, pools);
         if (s.charging && !s.chargeFull && !s.chargeStalled) {
             double rateMa = !Double.isNaN(l.emaMa) && l.emaMa > 0 ? l.emaMa : s.liveMa;
-            s.chargeEtaMs = Calc.chargeEtaMs(s.level, rateMa, s.perPctMah);
+            s.chargeEtaMs = Calc.learnedChargeEtaMs(s.level, rateMa, s.perPctMah,
+                    c.etaProfile.bucketMs, c.etaProfile.bucketMa);
         }
         sot(s, c, l, st);
         standby(s, c, l, ccNow);
@@ -311,10 +342,24 @@ final class Stats {
     }
 
     /**
-     * What the fuel gauge's charge counter says now, and whether it is trusted as a real measurement. The verdict
-     * is remembered (see {@link Calc#judgesGauge}), so drained-mAh figures keep one method as the level falls.
+     * What the fuel gauge's charge counter says now, and whether it is trusted as a real measurement. Uses the
+     * multi-level {@link GaugeTracker} once mature (≥ 8 distinct levels), falling back to the single-point ≥ 80%
+     * rule early after install.
      */
     private static void gauge(Snapshot s, Engine e, Live l, double ccNow) {
+        GaugeTracker.Summary gt = l.gaugeSummary;
+        if (gt != null) {
+            s.gaugeDistinctLevels = gt.levels;
+            s.gaugeSpreadPct = gt.spreadPct;
+        }
+        if (gt != null && gt.levels >= GaugeTracker.MIN_DISTINCT_LEVELS && gt.fullMah > 0) {
+            s.fuelGaugeMah = gt.fullMah;
+            s.fuelGaugeIsDesign = gt.reportsDesign;
+            s.fuelGaugeUsable = gt.usable;
+            e.rememberGaugeTrust(gt.usable);
+            s.gaugeTrusted = gt.usable;
+            return;
+        }
         Calc.Gauge g = Calc.gauge(ccNow, l.level, s.designMah);
         if (g != null) {
             s.fuelGaugeMah = g.fullMah;
@@ -332,12 +377,13 @@ final class Stats {
     private static void health(Snapshot s, Cache c, Live l, Settings st, DischargePools pools) {
         long since = l.nowWall - st.healthWindowMs();
         int min = st.minChargePct();
+        boolean allowHalf = l.dualCell || l.pairedCellScale == 2;
         List<double[]> rows = new ArrayList<>();
         double edgeMah = 0;
         double edgeHours = 0;
+        boolean usedPartial = false;
         for (Db.Charge ch : c.charges) {
-            if (ch.end >= since && countsForHealth(ch, min)) {
-                // Weight by actual measured edge span when known, falling back to whole-charge % gained.
+            if (ch.end >= since && countsForHealth(ch, min) && Calc.plausible(ch.capacity, s.designMah, allowHalf)) {
                 double w = ch.edgeFrom >= 0 && ch.edgeTo > ch.edgeFrom
                         ? (ch.edgeTo - ch.edgeFrom) : (ch.endLevel - ch.startLevel);
                 rows.add(new double[]{ch.capacity, w});
@@ -347,37 +393,102 @@ final class Stats {
                 }
             }
         }
+        // If no session meets the user's strict minimum yet (e.g. 80%-limit users or first days), fall back to
+        // clean ≥ 20% charges so the user gets an honest early reading instead of staying blank.
+        if (rows.isEmpty() && min > PARTIAL_FALLBACK_PCT) {
+            for (Db.Charge ch : c.charges) {
+                if (ch.end >= since && countsForHealthPartial(ch, min)
+                        && Calc.plausible(ch.capacity, s.designMah, allowHalf)) {
+                    double w = ch.edgeFrom >= 0 && ch.edgeTo > ch.edgeFrom
+                            ? (ch.edgeTo - ch.edgeFrom) : (ch.endLevel - ch.startLevel);
+                    rows.add(new double[]{ch.capacity, w});
+                    if (ch.edgeMah > 0 && ch.edgeActiveMs > 0) {
+                        edgeMah += ch.edgeMah;
+                        edgeHours += ch.edgeActiveMs / (double) HOUR_MS;
+                    }
+                }
+            }
+            usedPartial = !rows.isEmpty();
+        }
+
         int n = rows.size();
+        double rawMedian = -1;
+        if (n > 0) {
+            double[] rawCaps = new double[n];
+            for (int i = 0; i < n; i++) {
+                rawCaps[i] = rows.get(i)[0];
+            }
+            rawMedian = Calc.median(rawCaps);
+        } else if (pools.currentCap > 0) {
+            rawMedian = pools.currentCap;
+        }
+        int cellScale = SensorNormalizer.inferCellScale(l.dualCell, l.pairedCellScale, rawMedian, s.designMah);
+        s.cellScale = cellScale;
+
+        // Normalize displayed discharge capacity into design space when dual-cell scaling is active.
+        if (cellScale > 1 && !pools.primaryFromGauge && s.dischargeCapacityMah > 0) {
+            s.dischargeCapacityMah *= cellScale;
+        } else if (pools.primaryFromGauge && s.dischargeCapacityMah > 0 && l.gaugeSummary != null
+                && l.gaugeSummary.cellScale > 1) {
+            s.dischargeCapacityMah *= l.gaugeSummary.cellScale;
+        }
+
         if (n == 0) {
+            // Sensorless fallback: on phones with no working current sensor, surface Android 14+ native SOH
+            // (1..99) or a mature multi-level real coulomb counter instead of remaining blank forever.
+            if (!s.currentSupported) {
+                if (s.nativeSohPct > 0 && s.designMah > 0) {
+                    s.healthPct = s.nativeSohPct;
+                    s.healthCapacityMah = s.designMah * (s.nativeSohPct / 100.0);
+                    s.healthSource = Snapshot.HEALTH_SRC_OS;
+                } else if (s.fuelGaugeUsable && s.fuelGaugeMah > 0
+                        && s.gaugeDistinctLevels >= GaugeTracker.MIN_DISTINCT_LEVELS) {
+                    s.healthCapacityMah = s.fuelGaugeMah;
+                    s.healthSource = Snapshot.HEALTH_SRC_GAUGE;
+                    if (s.designMah > 0) {
+                        s.healthPct = s.fuelGaugeMah / s.designMah * 100.0;
+                    }
+                }
+            }
             return;
         }
-        s.chargeMa = edgeHours > 0 ? edgeMah / edgeHours : Double.NaN;
+
+        double rawChargeMa = edgeHours > 0 ? edgeMah / edgeHours : Double.NaN;
+        s.chargeMa = rawChargeMa;
         double[] caps = new double[n];
         double[] weights = new double[n];
         for (int i = 0; i < n; i++) {
-            caps[i] = rows.get(i)[0];
+            caps[i] = rows.get(i)[0] * cellScale;
             weights[i] = rows.get(i)[1];
         }
+
+        // Put both discharge cross-check pools into the exact same design space as caps[].
+        double curCrossCap = pools.currentCap > 0 ? pools.currentCap * cellScale : -1;
+        double curCrossMa = pools.currentMa;
+        double gaugeScale = (pools.primaryFromGauge && l.gaugeSummary != null && l.gaugeSummary.cellScale > 1)
+                ? l.gaugeSummary.cellScale : 1.0;
+        double gaugeCrossCap = pools.primaryFromGauge && pools.primaryCap > 0 ? pools.primaryCap * gaugeScale : -1;
 
         // Surgical cross-check: use the same-sensor (CurrentReader) discharge pool to model any current-sensor
         // offset; when a trusted fuel gauge is also present, cross-check against it directly as an independent
         // sensor without shrinking disagreements by chargeMa / dischargeMa.
         Calc.Health h;
-        if (pools.currentCap > 0) {
-            h = Calc.health(caps, weights, s.designMah, CONFIDENCE_TOLERANCE_PCT, pools.currentCap,
-                    pools.currentStepSd, s.chargeMa, pools.currentMa, true);
-            if (pools.primaryFromGauge && pools.primaryCap > 0) {
-                Calc.applySecondCrossCheck(h, pools.primaryCap, pools.primaryStepSd, s.designMah,
+        if (curCrossCap > 0) {
+            h = Calc.health(caps, weights, s.designMah, CONFIDENCE_TOLERANCE_PCT, curCrossCap,
+                    pools.currentStepSd, rawChargeMa, curCrossMa, true);
+            if (gaugeCrossCap > 0) {
+                Calc.applySecondCrossCheck(h, gaugeCrossCap, pools.primaryStepSd, s.designMah,
                         CONFIDENCE_TOLERANCE_PCT);
             }
-        } else if (pools.primaryCap > 0) {
-            h = Calc.health(caps, weights, s.designMah, CONFIDENCE_TOLERANCE_PCT, pools.primaryCap,
-                    pools.primaryStepSd, s.chargeMa, pools.primaryMa, !pools.primaryFromGauge);
+        } else if (gaugeCrossCap > 0) {
+            h = Calc.health(caps, weights, s.designMah, CONFIDENCE_TOLERANCE_PCT, gaugeCrossCap,
+                    pools.primaryStepSd, rawChargeMa, pools.primaryMa, false);
         } else {
-            h = Calc.health(caps, weights, s.designMah, CONFIDENCE_TOLERANCE_PCT, -1, Double.NaN, s.chargeMa,
+            h = Calc.health(caps, weights, s.designMah, CONFIDENCE_TOLERANCE_PCT, -1, Double.NaN, rawChargeMa,
                     Double.NaN, false);
         }
 
+        s.healthSource = usedPartial ? Snapshot.HEALTH_SRC_CHARGES_PARTIAL : Snapshot.HEALTH_SRC_CHARGES;
         s.healthOffsetMa = h.offsetMa;
         s.healthOffsetCorrection = h.offsetCorrection;
         s.healthMethodShift = h.methodShift;
@@ -408,6 +519,7 @@ final class Stats {
      */
     private static DischargePools discharge(Snapshot s, Cache c, Live l, double ccNow) {
         DischargePools p = new DischargePools();
+        boolean allowHalf = l.dualCell || l.pairedCellScale == 2;
 
         // Current-sensor-only pool
         double curMah = c.currentDischarge.measuredMah;
@@ -422,7 +534,7 @@ final class Stats {
             curHours += l.liveDur / (double) HOUR_MS;
         }
         p.currentMa = curHours > 0 ? curMah / curHours : Double.NaN;
-        p.currentCap = Calc.dischargeCapacity(curMah, curPct, s.designMah);
+        p.currentCap = Calc.dischargeCapacity(curMah, curPct, s.designMah, allowHalf);
         p.currentStepSd = Calc.stepUncertainty(curRuns, curPct);
 
         // Primary pool: fuel gauge when trusted, else current sensor
@@ -454,7 +566,7 @@ final class Stats {
         s.dischargeMeasuredPct = pct;
         s.dischargeRuns = runs;
         s.dischargeMa = hours > 0 ? mah / hours : Double.NaN;
-        s.dischargeCapacityMah = Calc.dischargeCapacity(mah, pct, s.designMah);
+        s.dischargeCapacityMah = Calc.dischargeCapacity(mah, pct, s.designMah, allowHalf);
         s.dischargeStepRelSd = Calc.stepUncertainty(runs, pct);
         p.primaryCap = s.dischargeCapacityMah;
         p.primaryStepSd = s.dischargeStepRelSd;
@@ -462,20 +574,24 @@ final class Stats {
         return p;
     }
 
-    /** mAh per displayed %: measured discharge first, then measured health, the gauge, design, a default. */
-    private static void perPct(Snapshot s) {
+    /**
+     * mAh one displayed % is worth in current-sensor space (matching {@code drainMa} and charging {@code liveMa}),
+     * dividing design-space capacities by {@code s.cellScale} on 2S/2P dual-cell packs so SoT and ETA stay exact.
+     */
+    private static void perPct(Snapshot s, Live l, DischargePools pools) {
+        double scale = Math.max(1, s.cellScale);
         double cap;
         if (s.dischargeCapacityMah > 0) {
-            cap = s.dischargeCapacityMah;
+            cap = s.dischargeCapacityMah / scale;
             s.perPctSource = SOURCE_DISCHARGE;
         } else if (s.healthCapacityMah > 0) {
-            cap = s.healthCapacityMah;
+            cap = s.healthCapacityMah / scale;
             s.perPctSource = SOURCE_HEALTH;
         } else if (s.fuelGaugeUsable) {
-            cap = s.fuelGaugeMah;
+            cap = s.fuelGaugeMah / scale;
             s.perPctSource = SOURCE_GAUGE;
         } else if (s.designMah > 0) {
-            cap = s.designMah;
+            cap = s.designMah / scale;
             s.perPctSource = SOURCE_DESIGN;
         } else {
             cap = FALLBACK_CAPACITY_MAH;
@@ -564,8 +680,12 @@ final class Stats {
         long offMs = c.offSot.ms + (liveOff ? l.segMs : 0);
         double offPct = Math.max(0, -(c.offSot.pct + (liveOff ? l.segPct : 0)));
         s.offDurWindow = offDur;
-        if (s.currentSupported && offDur >= 10 * 60_000L) {
-            s.deepSleepFraction = Math.max(0, offDur - offMs) / (double) offDur;
+        long sleepDur = c.offSot.sleepDurMs + (liveOff ? l.liveDur : 0);
+        long sleepMs = c.offSot.sleepMs + (liveOff ? l.liveSleepMs : 0);
+        if (sleepDur >= 10 * 60_000L) {
+            s.deepSleepFraction = Math.max(0.0, Math.min(1.0, sleepMs / (double) sleepDur));
+        } else if (s.currentSupported && offDur >= 10 * 60_000L) {
+            s.deepSleepFraction = Math.max(0.0, Math.min(1.0, (offDur - offMs) / (double) offDur));
         }
         if (s.gaugeTrusted) {
             double ccMah = c.offSot.ccMah;
@@ -575,8 +695,13 @@ final class Stats {
                 ccDur += l.liveDur;
             }
             if (ccDur >= MIN_OFF_MS && ccMah > 0) {
-                s.offMa = ccMah / (ccDur / (double) HOUR_MS);
-                s.offPctPerHour = s.offMa / s.perPctMah;
+                double gaugeScale = l.gaugeSummary != null && l.gaugeSummary.cellScale > 1
+                        ? l.gaugeSummary.cellScale : 1.0;
+                double ccDesignMah = ccMah * gaugeScale;
+                double sensorPerPct = s.perPctMah;
+                double designPerPct = sensorPerPct * Math.max(1, s.cellScale);
+                s.offMa = ccDesignMah / (ccDur / (double) HOUR_MS);
+                s.offPctPerHour = designPerPct > 0 ? s.offMa / designPerPct : Double.NaN;
                 s.offFromGauge = true;
                 return;
             }
@@ -589,13 +714,17 @@ final class Stats {
 
     private static void wear(Snapshot s, Cache c, Live l, Settings st) {
         double total = 0;
+        double wearTotal = 0;
         for (Db.Charge ch : c.charges) {
             total += Math.max(0, ch.endLevel - ch.startLevel) / 100.0;
+            wearTotal += Calc.wearCycles(ch.startLevel, ch.endLevel, l.siliconCarbon);
         }
         if (l.chargeActive) {
             total += Math.max(0, l.level - l.chStartLevel) / 100.0;
+            wearTotal += Calc.wearCycles(l.chStartLevel, l.level, l.siliconCarbon);
         }
         s.cyclesTotal = total;
+        s.wearCyclesTotal = wearTotal;
         // Guard against Android 14+ HAL stubs that permanently report EXTRA_CYCLE_COUNT = 0.
         s.phoneCyclesValid = l.phoneCycles > 0 || (l.phoneCycles == 0 && total < 2.0);
         s.firstDataWall = c.firstData;
@@ -624,18 +753,21 @@ final class Stats {
 
         if (s.designMah > 0) {
             int min = st.minChargePct();
+            boolean allowHalf = l.dualCell || l.pairedCellScale == 2;
             List<Db.Charge> pts = new ArrayList<>();
             List<Db.Charge> warm = new ArrayList<>();
             for (Db.Charge ch : c.charges) {
-                if (countsForHealth(ch, min)) {
+                if (countsForHealth(ch, min) && Calc.plausible(ch.capacity, s.designMah, allowHalf)) {
                     pts.add(ch);
                     if (!Double.isNaN(ch.tempC)) {
                         warm.add(ch);
                     }
                 }
             }
-            // The same midpoint offset correction as the health shown, so the trend projects from that level.
-            double scale = Double.isNaN(s.healthOffsetCorrection) ? 1 : 1 + s.healthOffsetCorrection;
+            // The same midpoint offset correction and dual-cell scale as the health shown, so the trend projects
+            // from that level.
+            double scale = (Double.isNaN(s.healthOffsetCorrection) ? 1 : 1 + s.healthOffsetCorrection)
+                    * Math.max(1, s.cellScale);
             // Only prefer the temperature-adjusted subset when it has enough points AND spans at least 30 days;
             // otherwise fall back to all valid charges so older history isn't thrown away.
             Calc.LineFit warmFit = warm.size() >= 6 ? trend(warm, true, s.designMah, scale) : null;

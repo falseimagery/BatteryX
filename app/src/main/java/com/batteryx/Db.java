@@ -26,14 +26,15 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 final class Db extends SQLiteOpenHelper {
     private static final String NAME = "batteryx.db";
-    private static final int VERSION = 10;
+    private static final int VERSION = 11;
     /** Temperature readings further apart than this are a gap in the log, not a constant temperature. */
     static final long TEMP_GAP_MS = 90 * 60_000L;
     /** Charge sample gaps longer than this aren't held constant when time-weighting charging temperature. */
     private static final long CHARGE_TEMP_HOLD_MS = 10 * 60_000L;
     private static final String SEGMENT_COLUMNS = "id INTEGER PRIMARY KEY AUTOINCREMENT, screen_on INTEGER NOT NULL,"
             + " start INTEGER NOT NULL, end INTEGER NOT NULL, dur_ms INTEGER NOT NULL, ms INTEGER NOT NULL,"
-            + " mas REAL NOT NULL, pct REAL NOT NULL, cc_mah REAL NOT NULL, cc_valid INTEGER NOT NULL DEFAULT -1";
+            + " mas REAL NOT NULL, pct REAL NOT NULL, cc_mah REAL NOT NULL, cc_valid INTEGER NOT NULL DEFAULT -1,"
+            + " sleep_ms INTEGER NOT NULL DEFAULT -1";
 
     /** Bumped on every write the aggregates depend on, so readers can cache them. */
     static final AtomicInteger REVISION = new AtomicInteger();
@@ -50,6 +51,8 @@ final class Db extends SQLiteOpenHelper {
         double ccMah = -1;
         /** True when ccMah holds a valid fuel-gauge reading; false when unavailable. */
         boolean ccValid;
+        /** Kernel deep-sleep time (elapsedRealtime - uptimeMillis) during this segment, or -1 on pre-v11 rows. */
+        long sleepMs = -1;
     }
 
     static final class Agg {
@@ -60,6 +63,15 @@ final class Db extends SQLiteOpenHelper {
         /** Charge-counter drop of the segments that have one, and their duration. */
         double ccMah;
         long ccDurMs;
+        /** Exact kernel deep-sleep time of v11+ segments and their wall duration. */
+        long sleepMs;
+        long sleepDurMs;
+    }
+
+    /** Learned per-5%-SoC charge duration and current profile for a plug type (20 buckets: 0-5% .. 95-100%). */
+    static final class ChargeEtaProfile {
+        final long[] bucketMs = new long[Calc.CHARGE_ETA_BUCKETS];
+        final double[] bucketMa = new double[Calc.CHARGE_ETA_BUCKETS];
     }
 
     /** Discharge data inside a window. */
@@ -192,6 +204,9 @@ final class Db extends SQLiteOpenHelper {
             addChargeTemp(db);
             backfillChargeTemps(db);
         }
+        if (oldVersion < 11) {
+            db.execSQL("ALTER TABLE segments ADD COLUMN sleep_ms INTEGER NOT NULL DEFAULT -1");
+        }
     }
 
     /** v9: the time accounts between a charge's edges; -1 on older charges, whose split isn't known. */
@@ -291,6 +306,7 @@ final class Db extends SQLiteOpenHelper {
         v.put("pct", s.pct);
         v.put("cc_mah", s.ccValid ? s.ccMah : -1);
         v.put("cc_valid", s.ccValid ? 1 : 0);
+        v.put("sleep_ms", s.sleepMs);
         getWritableDatabase().insert("segments", null, v);
         REVISION.incrementAndGet();
     }
@@ -308,7 +324,9 @@ final class Db extends SQLiteOpenHelper {
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT COALESCE(SUM(ms), 0), COALESCE(SUM(mas), 0), COALESCE(SUM(pct), 0),"
                         + " COALESCE(SUM(dur_ms), 0), COALESCE(SUM(CASE WHEN " + ccCond + " THEN cc_mah END), 0),"
-                        + " COALESCE(SUM(CASE WHEN " + ccCond + " THEN dur_ms END), 0)"
+                        + " COALESCE(SUM(CASE WHEN " + ccCond + " THEN dur_ms END), 0),"
+                        + " COALESCE(SUM(CASE WHEN sleep_ms >= 0 THEN sleep_ms END), 0),"
+                        + " COALESCE(SUM(CASE WHEN sleep_ms >= 0 THEN dur_ms END), 0)"
                         + " FROM segments WHERE screen_on = ? AND end >= ?",
                 new String[]{screenOn ? "1" : "0", String.valueOf(sinceWall)})) {
             if (c.moveToFirst()) {
@@ -318,6 +336,8 @@ final class Db extends SQLiteOpenHelper {
                 a.durMs = c.getLong(3);
                 a.ccMah = c.getDouble(4);
                 a.ccDurMs = c.getLong(5);
+                a.sleepMs = c.getLong(6);
+                a.sleepDurMs = c.getLong(7);
             }
         }
         return a;
@@ -751,6 +771,103 @@ final class Db extends SQLiteOpenHelper {
             }
         }
         return out;
+    }
+
+    /**
+     * Builds a learned 20 × 5%-SoC charge duration & average-current profile from the last 8 clean (non-gapped)
+     * sessions on the given plug type. Each bucket requires at least 3 clean observations and uses their median.
+     */
+    synchronized ChargeEtaProfile chargeEtaProfile(int plug) {
+        ChargeEtaProfile profile = new ChargeEtaProfile();
+        if (plug == 0) {
+            return profile;
+        }
+        List<Long> starts = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT start FROM charges WHERE plug = ? AND gap = 0 AND (end_level - start_level) >= 15"
+                        + " ORDER BY end DESC LIMIT 8",
+                new String[]{String.valueOf(plug)})) {
+            while (c.moveToNext()) {
+                starts.add(c.getLong(0));
+            }
+        }
+        if (starts.size() < 3) {
+            return profile;
+        }
+        List<List<Double>> durObs = new ArrayList<>(Calc.CHARGE_ETA_BUCKETS);
+        List<List<Double>> maObs = new ArrayList<>(Calc.CHARGE_ETA_BUCKETS);
+        for (int b = 0; b < Calc.CHARGE_ETA_BUCKETS; b++) {
+            durObs.add(new ArrayList<Double>());
+            maObs.add(new ArrayList<Double>());
+        }
+        SQLiteDatabase rdb = getReadableDatabase();
+        for (long chargeStart : starts) {
+            long[] boundaryTs = new long[Calc.CHARGE_ETA_BUCKETS + 1];
+            double[] maSum = new double[Calc.CHARGE_ETA_BUCKETS];
+            int[] maCnt = new int[Calc.CHARGE_ETA_BUCKETS];
+            boolean[] bucketPaused = new boolean[Calc.CHARGE_ETA_BUCKETS];
+            long prevTs = -1;
+            int prevLvl = -1;
+            try (Cursor c = rdb.rawQuery(
+                    "SELECT ts, level, ma FROM charge_samples WHERE charge_start = ? ORDER BY ts",
+                    new String[]{String.valueOf(chargeStart)})) {
+                while (c.moveToNext()) {
+                    long ts = c.getLong(0);
+                    int lvl = c.getInt(1);
+                    double ma = c.isNull(2) ? Double.NaN : c.getDouble(2);
+                    if (lvl < 0 || lvl > 100) {
+                        continue;
+                    }
+                    if (prevTs > 0 && ts - prevTs > CHARGE_TEMP_HOLD_MS && prevLvl >= 0 && prevLvl < 100) {
+                        bucketPaused[Math.min(Calc.CHARGE_ETA_BUCKETS - 1, prevLvl / 5)] = true;
+                    }
+                    if (lvl % 5 == 0) {
+                        int idx = lvl / 5;
+                        if (boundaryTs[idx] == 0) {
+                            boundaryTs[idx] = ts;
+                        }
+                    }
+                    if (!Double.isNaN(ma) && ma > 50 && lvl < 100) {
+                        int b = Math.min(Calc.CHARGE_ETA_BUCKETS - 1, lvl / 5);
+                        maSum[b] += ma;
+                        maCnt[b]++;
+                    }
+                    prevTs = ts;
+                    prevLvl = lvl;
+                }
+            }
+            for (int b = 0; b < Calc.CHARGE_ETA_BUCKETS; b++) {
+                if (bucketPaused[b] || boundaryTs[b] <= 0 || boundaryTs[b + 1] <= boundaryTs[b]) {
+                    continue;
+                }
+                long dt = boundaryTs[b + 1] - boundaryTs[b];
+                if (dt >= 15_000L && dt <= 2 * 3_600_000L) {
+                    durObs.get(b).add((double) dt);
+                    if (maCnt[b] > 0) {
+                        maObs.get(b).add(maSum[b] / maCnt[b]);
+                    }
+                }
+            }
+        }
+        for (int b = 0; b < Calc.CHARGE_ETA_BUCKETS; b++) {
+            List<Double> dList = durObs.get(b);
+            if (dList.size() >= 3) {
+                profile.bucketMs[b] = Math.round(Calc.median(toArray(dList)));
+                List<Double> mList = maObs.get(b);
+                if (mList.size() >= 2) {
+                    profile.bucketMa[b] = Calc.median(toArray(mList));
+                }
+            }
+        }
+        return profile;
+    }
+
+    private static double[] toArray(List<Double> list) {
+        double[] a = new double[list.size()];
+        for (int i = 0; i < a.length; i++) {
+            a[i] = list.get(i);
+        }
+        return a;
     }
 
     synchronized List<TempSample> tempSamples(long sinceWall) {

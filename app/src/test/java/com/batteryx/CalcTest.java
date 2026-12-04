@@ -540,4 +540,63 @@ public class CalcTest {
                 h.crossExcess > 0.10);
         assertEquals(h.methodBias, h.crossExcess, 1e-9);
     }
+
+    @Test
+    public void threeSampleEarlyOutlierGuardRejectsLoneGlitchAndKeepsNormalScatter() {
+        // Two agreeing sessions (4200, 4220) + one rogue 5400 mAh glitch -> rejects the glitch
+        Calc.Health guarded = Calc.health(new double[]{4200, 4220, 5400}, new double[]{60, 60, 60},
+                4500, 2.0, -1, 0, Double.NaN, Double.NaN);
+        assertEquals(1, guarded.outliers);
+        assertEquals(2, guarded.sessions);
+        assertEquals(4210.0, guarded.capacityMah, 1e-6);
+
+        // Normal 3-session scatter (±3%) must NOT drop any session
+        Calc.Health normal = Calc.health(new double[]{4100, 4200, 4320}, new double[]{60, 60, 60},
+                4500, 2.0, -1, 0, Double.NaN, Double.NaN);
+        assertEquals(0, normal.outliers);
+        assertEquals(3, normal.sessions);
+    }
+
+    @Test
+    public void dualCellPlausibilityAllowsHalfPackCapacities() {
+        assertFalse(Calc.plausible(1300, 5400, false)); // 24% rejected for 1S
+        assertTrue(Calc.plausible(1300, 5400, true));   // 24% (48% real health on 2S) allowed before ×2 scaling
+    }
+
+    @Test
+    public void learnedChargeEtaUsesBucketsAndScalesWithChargerSpeed() {
+        long[] bMs = new long[Calc.CHARGE_ETA_BUCKETS];
+        double[] bMa = new double[Calc.CHARGE_ETA_BUCKETS];
+        // Learned 60W curve: 3 min per 5% up to 80% (3000 mA), 6 min per 5% from 80..95%, 12 min for 95..100%
+        for (int b = 0; b < 16; b++) {
+            bMs[b] = 3 * MIN;
+            bMa[b] = 3000;
+        }
+        for (int b = 16; b < 19; b++) {
+            bMs[b] = 6 * MIN;
+            bMa[b] = 1500;
+        }
+        bMs[19] = 12 * MIN;
+        bMa[19] = 600;
+
+        // At 75% on same 3000 mA charger: 3 + 6 + 6 + 6 + 12 = 33 min
+        assertEquals(33 * MIN, Calc.learnedChargeEtaMs(75, 3000, 45, bMs, bMa), 1000);
+        // On a half-speed 1500 mA charger at 75%: scales ×2 -> 66 min
+        assertEquals(66 * MIN, Calc.learnedChargeEtaMs(75, 1500, 45, bMs, bMa), 1000);
+        // Empty buckets fall back seamlessly to analytical CV formula
+        assertEquals(Calc.chargeEtaMs(75, 3000, 45),
+                Calc.learnedChargeEtaMs(75, 3000, 45, new long[Calc.CHARGE_ETA_BUCKETS], new double[Calc.CHARGE_ETA_BUCKETS]));
+    }
+
+    @Test
+    public void wearCyclesReflectHighSocStressAndSiliconCarbonKnee() {
+        // Below 65%: 20% -> 60% = exact 0.40 cycle for both chemistries
+        assertEquals(0.40, Calc.wearCycles(20, 60, false), 1e-9);
+        assertEquals(0.40, Calc.wearCycles(20, 60, true), 1e-9);
+        // Above knee: 80% -> 100% costs far more wear than 0.20 raw cycles, and Si-C stresses faster than Li-ion
+        double liIonTop = Calc.wearCycles(80, 100, false);
+        double siCTop = Calc.wearCycles(80, 100, true);
+        assertTrue("expected Li-ion 80->100 wear > 0.80, was " + liIonTop, liIonTop > 0.80);
+        assertTrue("expected Si-C wear > Li-ion wear", siCTop > liIonTop);
+    }
 }

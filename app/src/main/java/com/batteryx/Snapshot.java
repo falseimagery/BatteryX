@@ -8,14 +8,19 @@ final class Snapshot {
     int status;
     int voltageMv;
     boolean dualCell;
+    /** Cell-space multiplier (1 or 2) automatically applied to reconcile 2S/2P current readings with designMah. */
+    int cellScale = 1;
     boolean charging;
     boolean chargeStalled;
     boolean chargeFull;
     float tempC;
     boolean tempReported;
     boolean currentSupported;
+    boolean siliconCarbon;
     int designMah;
     int detectedDesignMah;
+    /** Android 14+ BATTERY_PROPERTY_STATE_OF_HEALTH (1..99), or -1 when unavailable or stubbed at 100. */
+    int nativeSohPct = -1;
     /** Battery current now in mA, positive into the battery; NaN when not measurable (see Engine.liveMa). */
     double liveMa = Double.NaN;
     /** Live battery power in W (positive while charging, negative while draining); NaN when unknown. */
@@ -64,6 +69,8 @@ final class Snapshot {
     boolean fuelGaugeIsDesign;
     boolean fuelGaugeUsable;
     boolean gaugeTrusted;
+    int gaugeDistinctLevels;
+    double gaugeSpreadPct = Double.NaN;
     double dischargeCapacityMah = -1;
     double dischargeMeasuredMah;
     double dischargeMeasuredPct;
@@ -72,8 +79,15 @@ final class Snapshot {
     double dischargeStepRelSd = Double.NaN;
 
     // Health
+    static final int HEALTH_SRC_NONE = 0;
+    static final int HEALTH_SRC_CHARGES = 1;
+    static final int HEALTH_SRC_CHARGES_PARTIAL = 2;
+    static final int HEALTH_SRC_OS = 3;
+    static final int HEALTH_SRC_GAUGE = 4;
+
     double healthPct = Double.NaN;
     double healthCapacityMah = -1;
+    int healthSource = HEALTH_SRC_NONE;
     int healthSamples;
     int healthOutliers;
     /** Uncertainty budget (see Calc.health): scatter between charges in % of capacity, the random part's standard
@@ -108,6 +122,8 @@ final class Snapshot {
     /** True when phoneCycles looks genuine (not a stuck-at-zero HAL stub after BatteryX counted cycles). */
     boolean phoneCyclesValid;
     double cyclesTotal;
+    /** Chemistry-aware stress-weighted equivalent wear cycles (exponential weight above 70% Li-ion / 65% Si-C). */
+    double wearCyclesTotal;
     double cyclesPerDay = Double.NaN;
     long firstDataWall = -1;
     long daysTo80 = -1;

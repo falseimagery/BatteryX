@@ -294,11 +294,15 @@ final class ChargeMeter {
      * at least {@link Calc#MIN_COVERAGE} covered, so the restored part stays too small to matter; -1 otherwise.
      */
     double capacity(int designMah) {
+        return capacity(designMah, false);
+    }
+
+    double capacity(int designMah, boolean dualCell) {
         double coverage = edgeCoverage();
         if (!(coverage >= Calc.MIN_COVERAGE)) {
             return -1;
         }
         double edgeMas = (edgeToMas - edgeFromMas) / Math.min(1, coverage);
-        return Calc.edgeCapacity(edgeFrom, 0, edgeTo, edgeMas, designMah);
+        return Calc.edgeCapacity(edgeFrom, 0, edgeTo, edgeMas, designMah, dualCell);
     }
 }

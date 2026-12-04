@@ -66,7 +66,7 @@ final class Settings {
 
     /** Minimum % gained for a charge session to count toward health. */
     int minChargePct() {
-        return prefs.getInt(MIN_CHARGE_PCT, 60);
+        return prefs.getInt(MIN_CHARGE_PCT, 50);
     }
 
     void setMinChargePct(int pct) {

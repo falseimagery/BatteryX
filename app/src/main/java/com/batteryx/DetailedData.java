@@ -190,6 +190,8 @@ final class DetailedData {
                     ^ ((long) st.healthWindowDays() << 38)
                     ^ ((long) st.sotWindowDays() << 28)
                     ^ ((long) snap.designMah << 8)
+                    ^ ((long) snap.cellScale << 5)
+                    ^ ((long) snap.healthSource << 2)
                     ^ (perPctKey * 31L)
                     ^ (offsetKey * 131L)
                     ^ (todayStart * 17L)
@@ -329,7 +331,8 @@ final class DetailedData {
         ch.edgeCoveredMs = engine.meter.edgeCoveredMs();
         ch.terminated = engine.chFullSeen;
         ch.gap = engine.chGap;
-        ch.capacity = engine.chGap ? -1 : engine.meter.capacity(engine.designMah());
+        ch.capacity = engine.chGap ? -1
+                : engine.meter.capacity(engine.designMah(), engine.dualCell || engine.pairedCellScale == 2);
         ch.fullDetected = ch.endLevel >= 100;
         ch.tempC = engine.tempReported ? engine.tempDeciC / 10.0 : Double.NaN;
         return ch;
@@ -449,7 +452,10 @@ final class DetailedData {
         d.recentCharges = recent;
 
         int minPct = st.minChargePct();
-        double scale = Double.isNaN(snap.healthOffsetCorrection) ? 1.0 : 1.0 + snap.healthOffsetCorrection;
+        boolean partialMode = snap.healthSource == Snapshot.HEALTH_SRC_CHARGES_PARTIAL;
+        boolean allowHalf = snap.dualCell || snap.cellScale > 1;
+        double scale = (Double.isNaN(snap.healthOffsetCorrection) ? 1.0 : 1.0 + snap.healthOffsetCorrection)
+                * Math.max(1, snap.cellScale);
         SimpleDateFormat dayFmt = new SimpleDateFormat("MMM d", Lang.locale());
         Date tmpDate = new Date();
 
@@ -478,7 +484,10 @@ final class DetailedData {
                     d.charges30dFullCount++;
                 }
             }
-            if (Stats.countsForHealth(ch, minPct) && snap.designMah > 0) {
+            boolean qualifies = partialMode
+                    ? Stats.countsForHealthPartial(ch, minPct)
+                    : Stats.countsForHealth(ch, minPct);
+            if (qualifies && snap.designMah > 0 && Calc.plausible(ch.capacity, snap.designMah, allowHalf)) {
                 HealthPoint hp = new HealthPoint();
                 hp.ts = ch.end;
                 tmpDate.setTime(ch.end);
@@ -757,18 +766,44 @@ final class DetailedData {
         return 3;
     }
 
-    /** Marks MAD outliers using the exact same robust rule as {@link Calc#health}. */
+    /** Marks outliers using the exact same robust rule as {@link Calc#health} (3-point guard and ≥4 MAD). */
     static void markHealthOutliers(List<HealthPoint> pts) {
         int n = pts.size();
-        if (n < 4) {
-            for (int i = 0; i < n; i++) {
-                pts.get(i).outlier = false;
-            }
+        for (int i = 0; i < n; i++) {
+            pts.get(i).outlier = false;
+        }
+        if (n < 3) {
             return;
         }
         double[] caps = new double[n];
         for (int i = 0; i < n; i++) {
             caps[i] = pts.get(i).capacityMah;
+        }
+        if (n == 3) {
+            int lo = 0, hi = 0;
+            for (int i = 1; i < 3; i++) {
+                if (caps[i] < caps[lo]) {
+                    lo = i;
+                }
+                if (caps[i] > caps[hi]) {
+                    hi = i;
+                }
+            }
+            if (lo != hi) {
+                int midIdx = 3 - lo - hi;
+                double dLo = caps[midIdx] - caps[lo];
+                double dHi = caps[hi] - caps[midIdx];
+                int loneIdx = dLo <= dHi ? hi : lo;
+                double pairA = dLo <= dHi ? caps[lo] : caps[midIdx];
+                double pairB = dLo <= dHi ? caps[midIdx] : caps[hi];
+                double pairMid = (pairA + pairB) / 2.0;
+                if (pairMid > 0
+                        && Math.abs(pairB - pairA) / pairMid <= 0.03
+                        && Math.abs(caps[loneIdx] - pairMid) / pairMid > 0.12) {
+                    pts.get(loneIdx).outlier = true;
+                }
+            }
+            return;
         }
         double med = median(caps);
         double[] dev = new double[n];
@@ -780,10 +815,6 @@ final class DetailedData {
         if (scale > 0) {
             for (int i = 0; i < n; i++) {
                 pts.get(i).outlier = dev[i] > Calc.OUTLIER_SIGMA * scale;
-            }
-        } else {
-            for (int i = 0; i < n; i++) {
-                pts.get(i).outlier = false;
             }
         }
     }

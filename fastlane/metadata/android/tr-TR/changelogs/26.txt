@@ -1,0 +1,3 @@
+- Çift hücreli (2S/2P) piller tasarım kapasitesine göre otomatik ölçeklenir, çekirdek çalışma süresi ile kısa derin uyku aralıkları tam ayrılır ve %80 sınır / baypas beklemeleri otomatik algılanır.
+- Çok seviyeli yakıt göstergesi takibi (8+ seviye), Android 14+ sistem pil sağlığı çapraz kontrolü ve donanım tuhaflığı düzeltmeleri (CURRENT_AVERAGE yedeği, sıçrama koruması, µAh/mAh, tam-°C sıcaklık ve voltaj kurtarma) eklendi.
+- Varsayılan %50 şarj eşiği (%20 erken yedek ile), 3 oturumlu aykırı değer koruması, öğrenilen %5-SoC şarj süresi tahmini ve Silikon-Karbon / Li-ion aşınma döngüsü eklendi.

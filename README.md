@@ -67,24 +67,25 @@ Everything lives inside a compact, pure-AMOLED 4-tab dashboard with interactive 
 
 - BatteryX does **not** hold a wake lock when unplugged and screen-off, so the phone sleeps naturally.
 - Standby drain uses the hardware fuel gauge's charge counter when verified as a real sensor measurement; otherwise it falls back to whole-percentage drop once enough standby time or drop accumulates.
-- **Deep sleep share** reflects the fraction of screen-off time the CPU spent suspended (where periodic timers did not fire).
+- **Deep sleep share** measures exact kernel CPU sleep (`elapsedRealtime − uptimeMillis`) so even brief sub-minute sleep naps are counted cleanly without letting wake-up spikes contaminate standby drain or discharge cross-checks.
 
 ### Battery Health & Cross-Check Confidence
 
 - **Edge-to-edge charge capacity:** During charging, BatteryX integrates measured current between the widest clean, pause-free interior battery-percentage transitions (`mAh ÷ % gained × 100`).
-- **Pause splitting & coverage guard:** Pauses longer than 60 seconds (such as overnight Adaptive Charging holds) automatically split the measurement run so standby drain never inflates capacity. Sessions must also achieve at least 98% measurement coverage between edges.
-- **Outlier rejection:** Valid sessions within your health window (default 30 days) are weighted by their measured span, with MAD (Median Absolute Deviation) filtering to reject anomalous charges once 4 or more sessions exist.
-- **Dual cross-check & uncertainty budget:** Charge-measured capacity is cross-checked against independent discharge-measured capacity and (when trusted) the hardware fuel gauge. Confidence (`±2%`) combines random session-to-session scatter (Student's *t* distribution) with systematic sensor gain and cross-check offset uncertainty.
-- **Dual-cell (2S) detection:** Automatically detects dual-cell battery packs from pack voltage (`> 5.5 V`) and lets you override design capacity in Settings if needed.
+- **Pause, bypass & coverage guard:** Pauses longer than 60 seconds and implicit bypass/charge-limit holds (`< 50 mA` below 95%) automatically release the wake lock and split the measurement run so overnight holds never inflate capacity. Sessions must also achieve at least 98% measurement coverage between edges.
+- **Outlier rejection & early readings:** Valid sessions within your health window (default 30 days, minimum 50% gain with a 20% early fallback) are weighted by their measured span, with a 3-session early outlier guard and MAD filtering once 4 or more sessions exist.
+- **Multi-source cross-check & uncertainty budget:** Charge-measured capacity is cross-checked against independent discharge-measured capacity, a multi-level hardware fuel gauge tracker (8+ distinct levels with half-percent quantization alignment), and Android 14+'s native State of Health (`1–99%`, ignoring `100%` stubs). Confidence (`±2%`) combines random session-to-session scatter (Student's *t* distribution) with systematic sensor gain and cross-check offset uncertainty.
+- **Automatic dual-cell (2S/2P) scaling:** Automatically detects dual-cell packs from pack voltage (`≥ 6 V`) or paired `CHARGE_COUNTER / CURRENT_NOW` ratios and reconciles pack current with 1S-equivalent design capacity without ever mis-scaling worn single-cell batteries.
+- **Learned charging ETA:** Learns your device's actual 5%-SoC median charging curve per plug type and rescales dynamically to live charging current when you switch chargers.
 
 ### Cycle Count & Time to 80% Health
 
-- Reads Android 14+'s hardware cycle count when genuinely supported (filtering out stuck-at-zero HAL stubs) alongside BatteryX's own tracked full-charge cycles since install.
+- Reads Android 14+'s hardware cycle count when genuinely supported (filtering out stuck-at-zero HAL stubs) alongside BatteryX's own tracked full-charge cycles and chemistry-aware (Li-ion / Silicon-Carbon) wear cycles.
 - Estimates remaining time until 80% health using your rated cycle pace plus calendar ageing (`2.5%/yr`), and automatically switches to a temperature-adjusted robust least-squares wear trend once at least 30 days of statistically significant measured decline exist.
 
-### Self-Calibrating Current Sensor
+### Self-Calibrating Sensors & Hardware Quirk Recovery
 
-Android devices vary widely in how they report battery current: some report microamps (`µA`), some milliamps (`mA`), and some invert the charging/discharging sign. BatteryX automatically calibrates both unit scale and polarity from real charging and discharging behavior, discards uncalibrated or stuck readings, and lets you trigger a manual recalibration from Settings at any time.
+Android devices vary widely in how they report battery telemetry. BatteryX automatically calibrates current unit (`µA` vs. `mA`) and polarity, rejects broken sentinel/spike readings (`> 25 A`), safely falls back to `CURRENT_AVERAGE` when `CURRENT_NOW` is missing or stuck at zero, auto-detects `CHARGE_COUNTER` (`µAh` vs. `mAh`), `PowerProfile` (`µAh` vs. `mAh`), whole-`°C` temperature kernels, and volt/stub voltage extras, and lets you manually recalibrate from Settings at any time.
 
 ---
 
@@ -192,7 +193,9 @@ app/src/main/
     Stats.java              Snapshot computation for UI and export
     Calc.java               Core math (SoT, health, confidence, wear trends, ETA)
     ChargeMeter.java        Edge-to-edge charge integrator with pause splitting
-    CurrentReader.java      Self-calibrating current sensor reader
+    CurrentReader.java      Self-calibrating current sensor reader with spike/average guards
+    SensorNormalizer.java   Hardware quirk normalisers (design, gauge, voltage, temp, dual-cell)
+    GaugeTracker.java       Multi-level CHARGE_COUNTER full-capacity tracker
     PowerAccumulator.java   Trapezoidal current/power integrator
     SotBacktest.java        Empirical replay backtest for SoT confidence
     TDist.java              Student's t distribution utilities

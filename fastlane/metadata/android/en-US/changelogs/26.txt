@@ -1,0 +1,3 @@
+- Auto-scales 2S/2P dual-cell packs to design space, fixes short deep-sleep nap accounting using kernel uptime, and detects implicit bypass / 80% charge-limit holds.
+- Adds multi-level fuel gauge tracking (8+ levels), Android 14+ OS State of Health cross-check (ignoring 100% stubs), and sensor quirk recovery (CURRENT_AVERAGE fallback, spike guards, µAh/mAh charge counter & PowerProfile, whole-°C temp, volt/stub voltage).
+- Adds 50% default charge threshold with 20% early fallback, 3-session outlier guard, learned 5%-SoC charging ETA curve, and Silicon-Carbon / Li-ion wear-cycle tracking.

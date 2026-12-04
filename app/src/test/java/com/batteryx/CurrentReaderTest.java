@@ -208,6 +208,52 @@ public class CurrentReaderTest {
         assertEquals(1, prefs.getInt("cal_unit_mul", 0));
     }
 
+    @Test
+    public void maxValueSentinelAndSpikeAreRejectedAndFallbackToAverageWorks() {
+        // Integer.MAX_VALUE without CURRENT_AVERAGE marks unsupported (never treated as 2,147 A!)
+        raw = Integer.MAX_VALUE;
+        assertEquals(0, reader.read(false, true, 50, 3));
+        assertFalse(reader.isSupported());
+        assertFalse(reader.lastValid());
+
+        // When CURRENT_NOW returns Integer.MAX_VALUE or stays 0 during active flow, CURRENT_AVERAGE rescues it
+        final int[] nowVal = {Integer.MAX_VALUE};
+        final int[] avgVal = {-450_000};
+        CurrentReader withAvg = new CurrentReader(new CurrentReader.Source() {
+            @Override
+            public int currentNow() {
+                return nowVal[0];
+            }
+
+            @Override
+            public int currentAverage() {
+                return avgVal[0];
+            }
+        }, new FakePrefs());
+        assertEquals(-450_000L, withAvg.read(false, true, 70, 3));
+        assertTrue(withAvg.isSupported());
+        assertTrue(withAvg.lastValid());
+
+        // Paused charge (NOT_CHARGING) with CURRENT_NOW == 0 must NOT leak stale CURRENT_AVERAGE
+        nowVal[0] = 0;
+        avgVal[0] = 2_000_000;
+        for (int i = 0; i < 10; i++) {
+            assertEquals(0L, withAvg.read(true, false, 80, NOT_CHARGING));
+        }
+
+        // Actively charging below 95% with CURRENT_NOW stuck at 0 falls back safely after 5 ticks
+        long last = 0;
+        for (int i = 0; i < 5; i++) {
+            last = withAvg.read(true, false, 50, CHARGING);
+        }
+        assertEquals(2_000_000L, last);
+
+        // Single 100 A HAL spike (> 25 A cap) is rejected with lastValid == false
+        nowVal[0] = 100_000_000;
+        assertEquals(0L, withAvg.read(true, false, 50, CHARGING));
+        assertFalse(withAvg.lastValid());
+    }
+
     /** In-memory SharedPreferences. */
     static final class FakePrefs implements SharedPreferences {
         final Map<String, Object> values = new HashMap<>();

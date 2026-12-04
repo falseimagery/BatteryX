@@ -661,14 +661,15 @@ final class DetailedView {
 
         boolean reliableSlope = s.trendPoints >= 3 && !Double.isNaN(s.trendSpanDays)
                 && s.trendSpanDays >= 14.0 && !Double.isNaN(s.trendSlopePerDay);
-        defaultReadoutColor = s.dualCell && !Double.isNaN(s.healthPct) && s.healthPct < 65.0 ? Ui.AMBER : Ui.ACCENT;
+        defaultReadoutColor = s.dualCell && s.cellScale == 1 && !Double.isNaN(s.healthPct) && s.healthPct < 65.0
+                ? Ui.AMBER : Ui.ACCENT;
         if (!Double.isNaN(s.healthPct)) {
             StringBuilder rb = new StringBuilder(Fmt.pct(s.healthPct, 1))
                     .append(" · ").append(Fmt.mah(s.healthCapacityMah));
             if (reliableSlope) {
                 rb.append(" · ").append(formatSlopeYr(s.trendSlopePerDay));
             }
-            if (s.dualCell && s.healthPct < 65.0) {
+            if (s.dualCell && (s.cellScale > 1 || s.healthPct < 65.0)) {
                 rb.append(" · 2S");
             }
             defaultReadout = rb.toString();
@@ -733,16 +734,28 @@ final class DetailedView {
             CharSequence r3 = s.fuelGaugeMah > 0 ? pair(Fmt.mah(s.fuelGaugeMah),
                     Lang.s(s.gaugeTrusted ? R.string.dm_trusted : R.string.dm_untrusted)) : "—";
             String r4 = formatSignedPct(s.healthOffsetCorrection);
-            String key = "hl1|" + s.dualCell + "|" + r0 + "|" + r1 + "|" + r2 + "|" + r3 + "|" + r4;
+            CharSequence r5 = s.nativeSohPct > 0
+                    ? (s.designMah > 0
+                    ? pair(Fmt.pct(s.nativeSohPct), Fmt.mah(s.designMah * (s.nativeSohPct / 100.0)))
+                    : Fmt.pct(s.nativeSohPct))
+                    : "";
+            String key = "hl1|" + s.dualCell + "|" + s.cellScale + "|" + r0 + "|" + r1 + "|" + r2
+                    + "|" + r3 + "|" + r4 + "|" + r5;
             if (!key.equals(accBodyKey[1])) {
                 accBodyKey[1] = key;
                 accBody[1].removeAllViews();
-                addStatRow(accBody[1], Lang.s(R.string.design_capacity), r0);
-                addStatRow(accBody[1], Lang.s(R.string.dm_row_chg_cap), r1);
-                addStatRow(accBody[1], Lang.s(R.string.dm_row_dis_cap), r2);
-                addStatRow(accBody[1], Lang.s(R.string.dm_row_gauge_cap), r3);
-                addStatRow(accBody[1], Lang.s(R.string.dm_row_offset_corr), r4);
-                if (s.dualCell) {
+                boolean compact = s.nativeSohPct > 0 || s.dualCell || s.cellScale > 1;
+                addStatRow(accBody[1], Lang.s(R.string.design_capacity), r0, compact);
+                addStatRow(accBody[1], Lang.s(R.string.dm_row_chg_cap), r1, compact);
+                addStatRow(accBody[1], Lang.s(R.string.dm_row_dis_cap), r2, compact);
+                addStatRow(accBody[1], Lang.s(R.string.dm_row_gauge_cap), r3, compact);
+                if (s.nativeSohPct > 0) {
+                    addStatRow(accBody[1], Lang.s(R.string.dm_row_os_soh), r5, compact);
+                }
+                addStatRow(accBody[1], Lang.s(R.string.dm_row_offset_corr), r4, compact);
+                if (s.cellScale > 1) {
+                    addNoteRow(accBody[1], Lang.s(R.string.dm_dual_cell_scaled), Ui.ACCENT);
+                } else if (s.dualCell) {
                     addNoteRow(accBody[1], Lang.s(R.string.dm_dual_cell_hint), Ui.AMBER);
                 }
             }
@@ -852,7 +865,8 @@ final class DetailedView {
                 CharSequence r0 = pair(sel.startLevel + "→" + sel.endLevel + "%", plugName(sel.plug));
                 CharSequence r1 = pair(sel.fullMs > 0 ? Fmt.duration(sel.fullMs) : "—",
                         Lang.s(R.string.dm_plugged_dur, Fmt.duration(sel.durMs)));
-                CharSequence r2 = pair(Fmt.mah(sel.mah), sel.capacity > 0 ? Fmt.mah(sel.capacity) : "—");
+                double dispCap = sel.capacity > 0 ? sel.capacity * Math.max(1, s.cellScale) : -1;
+                CharSequence r2 = pair(Fmt.mah(sel.mah), dispCap > 0 ? Fmt.mah(dispCap) : "—");
                 CharSequence r3 = sel.avgMa > 0 ? pair(Fmt.ma(sel.avgMa), "/ " + Fmt.ma(sel.peakMa)) : "—";
                 CharSequence r4 = sel.avgW > 0
                         ? pair(Fmt.num(sel.avgW, 1) + " W", "/ " + Fmt.num(sel.peakW, 1) + " W") : "—";
@@ -885,9 +899,12 @@ final class DetailedView {
 
         // Accordion 1: Recent Charge Log (tappable rows to plot their curve)
         int minPct = engine.settings.minChargePct();
+        boolean partialMode = s.healthSource == Snapshot.HEALTH_SRC_CHARGES_PARTIAL;
         int validCount = 0;
         for (int i = 0, sz = d.recentCharges.size(); i < sz; i++) {
-            if (Stats.countsForHealth(d.recentCharges.get(i), minPct)) {
+            Db.Charge ch = d.recentCharges.get(i);
+            boolean ok = partialMode ? Stats.countsForHealthPartial(ch, minPct) : Stats.countsForHealth(ch, minPct);
+            if (ok) {
                 validCount++;
             }
         }
@@ -905,7 +922,7 @@ final class DetailedView {
                 }
             } else {
                 StringBuilder kb = new StringBuilder("ch1|").append(sel != null ? sel.start : -1)
-                        .append('|').append(minPct).append('|').append(d.liveChargeStart);
+                        .append('|').append(minPct).append('|').append(partialMode).append('|').append(d.liveChargeStart);
                 for (int i = 0, sz = d.recentCharges.size(); i < sz; i++) {
                     Db.Charge ch = d.recentCharges.get(i);
                     long shownDur = ch.fullMs > 0 ? ch.fullMs : ch.durMs;
@@ -920,7 +937,9 @@ final class DetailedView {
                     for (int i = 0, sz = d.recentCharges.size(); i < sz; i++) {
                         Db.Charge ch = d.recentCharges.get(i);
                         boolean isSel = sel != null && ch.start == sel.start;
-                        boolean isValid = Stats.countsForHealth(ch, minPct);
+                        boolean isValid = partialMode
+                                ? Stats.countsForHealthPartial(ch, minPct)
+                                : Stats.countsForHealth(ch, minPct);
                         String dateStr;
                         if (ch.start == d.liveChargeStart) {
                             dateStr = Lang.s(R.string.dm_live);

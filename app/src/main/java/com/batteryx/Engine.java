@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.os.BatteryManager;
+import android.os.Build;
 import android.os.SystemClock;
 
 import org.json.JSONException;
@@ -26,13 +27,22 @@ import java.util.Locale;
 final class Engine {
     private static final String LIVE_PREFS = "batteryx_live";
     private static final String PREF_LIVE = "live_state";
+    private static final String PREF_GAUGE_TRACKER = "gauge_tracker_v1";
     private static final String PREF_GAUGE_TRUST = "gauge_trusted";
     private static final String PREF_DUAL_CELL = "dual_cell";
+    private static final String PREF_PAIRED_CELL_SCALE = "paired_cell_scale";
     private static final String PREF_FIRST_PHONE_CYCLES = "first_phone_cycles";
     private static final String PREF_FIRST_PHONE_CYCLES_WALL = "first_phone_cycles_wall";
+    /** BatteryManager.BATTERY_PROPERTY_STATE_OF_HEALTH (API 34). */
+    private static final int PROP_STATE_OF_HEALTH = 10;
     /** Below this at 100% for TAPER_MS, charging has terminated. */
     private static final double FULL_TAPER_MA = 100;
     private static final long TAPER_MS = 5 * 60_000L;
+    /** Smoothed current band below 95% treated as bypass / charge-limit hold after BYPASS_HOLD_MS. */
+    private static final double BYPASS_IDLE_MA = 50.0;
+    private static final long BYPASS_HOLD_MS = 2 * 60_000L;
+    /** Deep sleep above this between unplugged ticks prevents integrating wake-spike current across sleep. */
+    private static final long DEEP_SLEEP_SKIP_MS = 1500L;
     /**
      * A phone that never tapers below FULL_TAPER_MA is treated as full after this long at 100%.
      * Edge capacity is already locked at 99% the moment 100% is reached, so 45 min captures the full CV taper
@@ -71,6 +81,8 @@ final class Engine {
     private final SharedPreferences live;
     private final BatteryManager batteryManager;
     private final CurrentReader currentReader;
+    private final SensorNormalizer.TempScale tempScale;
+    final GaugeTracker gaugeTracker = new GaugeTracker();
     final int detectedDesignMah;
 
     // Battery now
@@ -87,8 +99,14 @@ final class Engine {
     int phoneCycles = -1;
     int firstPhoneCycles = -1;
     long firstPhoneCyclesWall = -1;
+    /** Android 14+ BATTERY_PROPERTY_STATE_OF_HEALTH (1..99), or -1 when absent or stubbed at 100. */
+    int nativeSohPct = -1;
+    /** True when EXTRA_TECHNOLOGY identifies a Silicon-Carbon anode battery. */
+    boolean siliconCarbon;
     /** True if the battery pack has ever reported ≥ 6,000 mV (2S dual-cell architecture). */
     boolean dualCell;
+    /** 0 = undecided, 1 = CHARGE_COUNTER matches CURRENT_NOW, 2 = CHARGE_COUNTER is ~2× CURRENT_NOW. */
+    int pairedCellScale;
     long currentUa;
     /** The last current reading came from a working sensor with a known unit. */
     boolean currentValid;
@@ -99,6 +117,9 @@ final class Engine {
     boolean segScreenOn;
     long segStartWall;
     long segStartElapsed;
+    long segStartUptime;
+    private long lastDisTickElapsed = -1;
+    private long lastDisTickUptime = -1;
     long segMs;
     double segMas;
     double segPct;
@@ -143,6 +164,14 @@ final class Engine {
      */
     boolean chFullSeen;
     private long chTaperMs;
+    /** Implicit bypass / charge-limit hold detected below 95% (|emaMa| < 50 mA for 2 min with flat level). */
+    boolean chBypassHeld;
+    private long chIdleSinceElapsed = NOT_REACHED;
+    private double chLastCcMah = -1;
+    /** Anchors for comparing CHARGE_COUNTER rise against integrated CURRENT_NOW to detect 2× cell-space offset. */
+    private int chPairLevelAnchor = -1;
+    private double chPairCcAnchor = -1;
+    private double chPairMasAnchor = -1;
 
     // Temperature log
     private long lastTempWall;
@@ -170,12 +199,21 @@ final class Engine {
             public int currentNow() {
                 return batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
             }
+
+            @Override
+            public int currentAverage() {
+                return batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE);
+            }
         }, settings.prefs());
+        tempScale = new SensorNormalizer.TempScale(settings.prefs());
         gaugeTrust = settings.prefs().getInt(PREF_GAUGE_TRUST, -1);
         dualCell = settings.prefs().getBoolean(PREF_DUAL_CELL, false);
+        pairedCellScale = settings.prefs().getInt(PREF_PAIRED_CELL_SCALE, 0);
         firstPhoneCycles = settings.prefs().getInt(PREF_FIRST_PHONE_CYCLES, -1);
         firstPhoneCyclesWall = settings.prefs().getLong(PREF_FIRST_PHONE_CYCLES_WALL, -1);
-        detectedDesignMah = DesignCapacity.detect();
+        gaugeTracker.fromJson(live.getString(PREF_GAUGE_TRACKER, null));
+        detectedDesignMah = DesignCapacity.detect(context);
+        nativeSohPct = readNativeSoh();
         screenOn = new ScreenState(context).isOn();
         Intent sticky = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         if (sticky != null) {
@@ -195,10 +233,15 @@ final class Engine {
         int newPlugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
         int newStatus = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
         int newHealth = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN);
-        voltageMv = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
+        voltageMv = SensorNormalizer.extractVoltageMv(intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0),
+                intent.getExtras());
         if (!dualCell && voltageMv >= Calc.DUAL_CELL_MV) {
             dualCell = true;
             settings.prefs().edit().putBoolean(PREF_DUAL_CELL, true).apply();
+        }
+        String tech = intent.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY);
+        if (tech != null && !tech.isEmpty()) {
+            siliconCarbon = SensorNormalizer.isSiliconCarbon(tech);
         }
         tempReported = intent.hasExtra(BatteryManager.EXTRA_TEMPERATURE);
         phoneCycles = intent.getIntExtra("android.os.extra.CYCLE_COUNT", -1); // BatteryManager.EXTRA_CYCLE_COUNT, API 34
@@ -210,7 +253,9 @@ final class Engine {
                     .putLong(PREF_FIRST_PHONE_CYCLES_WALL, firstPhoneCyclesWall)
                     .apply();
         }
-        tempDeciC = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+        int rawTemp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+        tempDeciC = tempReported ? tempScale.normalize(rawTemp, System.currentTimeMillis()) : 0;
+        nativeSohPct = readNativeSoh();
         // Battery broadcasts also arrive while the timer sleeps, so the temperature log keeps its shape overnight.
         logTemp();
 
@@ -225,7 +270,11 @@ final class Engine {
         healthStatus = newHealth;
         haveBattery = true;
 
-        evaluateGaugeTrust();
+        double ccNow = chargeCounterMah();
+        if (ccNow > 0) {
+            gaugeTracker.record(level, ccNow);
+        }
+        evaluateGaugeTrust(ccNow);
 
         if (!restored) {
             restored = true;
@@ -358,6 +407,23 @@ final class Engine {
                     }
                     emaLastElapsed = now;
                 }
+                // Detect implicit bypass / charge-limit hold when the OS still reports CHARGING below 95%
+                // while holding battery current near zero.
+                if (usable && level < 95 && status == BatteryManager.BATTERY_STATUS_CHARGING) {
+                    if (Math.abs(emaMa) < BYPASS_IDLE_MA && Math.abs(ma) < 80.0) {
+                        if (chIdleSinceElapsed == NOT_REACHED) {
+                            chIdleSinceElapsed = now;
+                        } else if (now - chIdleSinceElapsed >= BYPASS_HOLD_MS) {
+                            chBypassHeld = true;
+                        }
+                    } else if (emaMa >= 100.0 || ma >= 120.0) {
+                        chIdleSinceElapsed = NOT_REACHED;
+                        chBypassHeld = false;
+                    }
+                } else {
+                    chIdleSinceElapsed = NOT_REACHED;
+                    chBypassHeld = false;
+                }
                 boolean measuring = measuringCharge();
                 // Integrate while measuring, or on the closing tick transitioning out of measuring so the
                 // outgoing active interval leaves no uncovered hole. Recovering from stall anchors cleanly
@@ -367,8 +433,14 @@ final class Engine {
                     chPeakMa = Math.max(chPeakMa, ma);
                     chPeakMw = Math.max(chPeakMw, ma * voltageMv / 1000.0);
                     if (!chFullSeen && level >= 100) {
-                        // Use smoothed emaMa so a single brief spike doesn't reset the 5-minute taper timer.
-                        chTaperMs = emaMa < FULL_TAPER_MA ? chTaperMs + meter.addedMs : 0;
+                        double ccNow = chargeCounterMah();
+                        boolean ccRising = ccNow > 0 && chLastCcMah > 0 && ccNow - chLastCcMah >= 2.0;
+                        if (ccNow > 0) {
+                            chLastCcMah = Math.max(chLastCcMah, ccNow);
+                        }
+                        // Use smoothed emaMa (and guard against a still-rising CHARGE_COUNTER) so a brief dip
+                        // during CV top-off never marks the charge terminated prematurely.
+                        chTaperMs = (emaMa < FULL_TAPER_MA && !ccRising) ? chTaperMs + meter.addedMs : 0;
                         if (chTaperMs >= TAPER_MS) {
                             markFull("taper");
                         }
@@ -381,8 +453,16 @@ final class Engine {
             }
             logCurve(now);
         } else if (segOpen) {
-            // Unplugged the battery can only be losing charge; integrate the magnitude so the sign is irrelevant.
-            if (currentValid) {
+            long nowUptime = SystemClock.uptimeMillis();
+            long dtSleep = (lastDisTickElapsed >= 0 && lastDisTickUptime >= 0)
+                    ? Math.max(0, (now - lastDisTickElapsed) - (nowUptime - lastDisTickUptime)) : 0;
+            lastDisTickElapsed = now;
+            lastDisTickUptime = nowUptime;
+            // Never integrate wake-up spike current across any deep-sleep interval (even short <60 s naps).
+            if (dtSleep > DEEP_SLEEP_SKIP_MS) {
+                dischargeAcc.skip(now);
+            } else if (currentValid) {
+                // Unplugged the battery can only be losing charge; integrate the magnitude so the sign is irrelevant.
                 if (dischargeAcc.onTick(now, Math.abs(ua))) {
                     addDischarge(dischargeAcc.addedMs, dischargeAcc.addedMas);
                 }
@@ -420,9 +500,19 @@ final class Engine {
         meter.account(now, measuringCharge());
     }
 
-    /** Credits the drain since the last tick to the open segment before it closes. */
+    /** Credits the drain since the last tick to the open segment before it closes (skipped if CPU slept). */
     private void creditSegment(long now) {
-        if (segOpen && dischargeAcc.onStateChanged(now)) {
+        if (!segOpen) {
+            return;
+        }
+        long nowUptime = SystemClock.uptimeMillis();
+        long dtSleep = (lastDisTickElapsed >= 0 && lastDisTickUptime >= 0)
+                ? Math.max(0, (now - lastDisTickElapsed) - (nowUptime - lastDisTickUptime)) : 0;
+        if (dtSleep > DEEP_SLEEP_SKIP_MS) {
+            dischargeAcc.skip(now);
+            return;
+        }
+        if (dischargeAcc.onStateChanged(now)) {
             addDischarge(dischargeAcc.addedMs, dischargeAcc.addedMas);
         }
     }
@@ -548,12 +638,18 @@ final class Engine {
         return currentReader.signKnown() ? currentUa / 1000.0 : Double.NaN;
     }
 
-    /** Evaluates fuel-gauge trust in the background whenever the level qualifies (≥ 80% or unjudged). */
-    private void evaluateGaugeTrust() {
+    /** Evaluates fuel-gauge trust using multi-level GaugeTracker once mature, else single-point ≥ 80% rule. */
+    private void evaluateGaugeTrust(double ccNow) {
+        int design = designMah();
+        GaugeTracker.Summary gt = gaugeTracker.evaluate(design, dualCell);
+        if (gt.levels >= GaugeTracker.MIN_DISTINCT_LEVELS && gt.fullMah > 0) {
+            rememberGaugeTrust(gt.usable);
+            return;
+        }
         if (!Calc.judgesGauge(level, gaugeJudged())) {
             return;
         }
-        Calc.Gauge g = Calc.gauge(chargeCounterMah(), level, designMah());
+        Calc.Gauge g = Calc.gauge(ccNow, level, design);
         if (g != null) {
             rememberGaugeTrust(g.usable);
         }
@@ -564,7 +660,7 @@ final class Engine {
         gaugeTrust = -1;
         settings.prefs().edit().remove(PREF_GAUGE_TRUST).apply();
         if (haveBattery) {
-            evaluateGaugeTrust();
+            evaluateGaugeTrust(chargeCounterMah());
         }
     }
 
@@ -587,12 +683,12 @@ final class Engine {
         return gaugeTrust >= 0;
     }
 
-    /** Plugged in but not gaining: the phone paused charging, or it uses more than the source supplies. */
+    /** Plugged in but not gaining: paused charging, bypass/charge-limit hold, or net drain on a weak charger. */
     synchronized boolean chargeStalled() {
         boolean paused = status == BatteryManager.BATTERY_STATUS_NOT_CHARGING
                 || status == BatteryManager.BATTERY_STATUS_DISCHARGING;
         boolean netDrain = currentReader.isSupported() && !Double.isNaN(emaMa) && emaMa < 0;
-        return plugged != 0 && level < 100 && (paused || netDrain);
+        return plugged != 0 && level < 100 && (paused || netDrain || chBypassHeld);
     }
 
     /**
@@ -613,6 +709,8 @@ final class Engine {
         settings.eraseAll();
         live.edit().clear().commit();
         currentReader.recalibrate();
+        tempScale.reset();
+        gaugeTracker.reset();
         currentValid = false;
         currentUa = 0;
         Stats.reset();
@@ -620,6 +718,7 @@ final class Engine {
         disOpen = false;
         chargeActive = false;
         gaugeTrust = -1;
+        pairedCellScale = 0;
         dualCell = voltageMv >= Calc.DUAL_CELL_MV;
         if (dualCell) {
             settings.prefs().edit().putBoolean(PREF_DUAL_CELL, true).apply();
@@ -638,7 +737,11 @@ final class Engine {
         lastTempDeci = Integer.MIN_VALUE;
         lastCalibrationKey = -1;
         if (haveBattery) {
-            evaluateGaugeTrust();
+            double cc = chargeCounterMah();
+            if (cc > 0) {
+                gaugeTracker.record(level, cc);
+            }
+            evaluateGaugeTrust(cc);
         }
         if (plugged != 0) {
             startCharge(now);
@@ -652,6 +755,8 @@ final class Engine {
 
     synchronized void recalibrateCurrent() {
         currentReader.recalibrate();
+        pairedCellScale = 0;
+        settings.prefs().edit().remove(PREF_PAIRED_CELL_SCALE).apply();
         currentValid = false;
         currentUa = 0;
         emaMa = Double.NaN;
@@ -662,14 +767,36 @@ final class Engine {
 
     // ---------------------------------------------------------------- fuel gauge
 
-    /** Remaining charge reported by the fuel gauge in mAh, or -1. */
+    /** Remaining charge reported by the fuel gauge in mAh (auto-normalised from µAh or mAh), or -1. */
     double chargeCounterMah() {
         try {
             int cc = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
-            return cc > 0 && cc != Integer.MIN_VALUE ? cc / 1000.0 : -1;
+            return SensorNormalizer.normalizeChargeCounterMah(cc, level, designMah());
         } catch (RuntimeException e) {
             return -1;
         }
+    }
+
+    /** Android 14+ native State of Health (1..99), or -1 when unsupported or stubbed at 100. */
+    private int readNativeSoh() {
+        if (Build.VERSION.SDK_INT < 34 || batteryManager == null) {
+            return -1;
+        }
+        try {
+            return SensorNormalizer.normalizeNativeSoh(batteryManager.getIntProperty(PROP_STATE_OF_HEALTH));
+        } catch (RuntimeException e) {
+            return -1;
+        }
+    }
+
+    /** Exact kernel deep sleep (elapsedRealtime - uptimeMillis) accumulated in the open discharge segment. */
+    long liveSegSleepMs(long nowElapsed) {
+        if (!segOpen) {
+            return 0;
+        }
+        long durElapsed = Math.max(0, nowElapsed - segStartElapsed);
+        long durUptime = Math.max(0, SystemClock.uptimeMillis() - segStartUptime);
+        return Math.max(0, durElapsed - durUptime);
     }
 
     int designMah() {
@@ -684,6 +811,9 @@ final class Engine {
         segScreenOn = screenOn;
         segStartWall = System.currentTimeMillis();
         segStartElapsed = now;
+        segStartUptime = SystemClock.uptimeMillis();
+        lastDisTickElapsed = now;
+        lastDisTickUptime = segStartUptime;
         segMs = 0;
         segMas = 0;
         segPct = 0;
@@ -705,6 +835,8 @@ final class Engine {
         s.start = segStartWall;
         s.end = System.currentTimeMillis();
         s.durMs = Math.max(0, now - segStartElapsed);
+        long durUptime = Math.max(0, SystemClock.uptimeMillis() - segStartUptime);
+        s.sleepMs = Math.max(0, s.durMs - durUptime);
         s.ms = segMs;
         s.mas = segMas;
         s.pct = segPct;
@@ -756,6 +888,12 @@ final class Engine {
         emaLastElapsed = NOT_REACHED;
         chFullSeen = false;
         chTaperMs = 0;
+        chBypassHeld = false;
+        chIdleSinceElapsed = NOT_REACHED;
+        chLastCcMah = chargeCounterMah();
+        chPairLevelAnchor = -1;
+        chPairCcAnchor = -1;
+        chPairMasAnchor = -1;
         lastCurveElapsed = -1;
         lastCurveLevel = -1;
     }
@@ -776,14 +914,54 @@ final class Engine {
         } else if (level > chPeakLevel) {
             chPeakLevel = level;
             chLevelDropped = false;
+            chBypassHeld = false;
+            chIdleSinceElapsed = NOT_REACHED;
         }
         chLastLevel = level;
         meter.level(level);
+        checkCellSpacePairing();
         if (ch80Elapsed == NOT_REACHED && chStartLevel < 80 && level >= 80) {
             ch80Elapsed = now;
         }
         if (ch100Elapsed == NOT_REACHED && level >= 100) {
             ch100Elapsed = now;
+        }
+    }
+
+    /**
+     * Compares CHARGE_COUNTER rise against integrated CURRENT_NOW across at least 10% of active charging to detect
+     * dual-cell hardware where CURRENT_NOW reports one cell or 2S pack current (half the mAh of CHARGE_COUNTER).
+     */
+    private void checkCellSpacePairing() {
+        if (!currentValid || !currentReader.signKnown() || meter.curFrom < 0) {
+            return;
+        }
+        double cc = chargeCounterMah();
+        if (cc <= 0) {
+            return;
+        }
+        if (chPairLevelAnchor < 0 || level < chPairLevelAnchor) {
+            chPairLevelAnchor = level;
+            chPairCcAnchor = cc;
+            chPairMasAnchor = meter.mas;
+            return;
+        }
+        int span = level - chPairLevelAnchor;
+        double intMah = (meter.mas - chPairMasAnchor) / 3600.0;
+        double ccDelta = cc - chPairCcAnchor;
+        if (span >= 10 && intMah >= 150.0 && ccDelta > 100.0) {
+            double ratio = ccDelta / intMah;
+            int verdict = 0;
+            if (ratio >= 1.75 && ratio <= 2.25) {
+                verdict = 2;
+            } else if (ratio >= 0.80 && ratio <= 1.25) {
+                verdict = 1;
+            }
+            if (verdict != 0 && verdict != pairedCellScale) {
+                pairedCellScale = verdict;
+                settings.prefs().edit().putInt(PREF_PAIRED_CELL_SCALE, verdict).apply();
+                logEvent("cell_scale", "scale=" + verdict + ";ratio=" + num(ratio, 2));
+            }
         }
     }
 
@@ -835,7 +1013,7 @@ final class Engine {
         ch.terminated = chFullSeen;
         ch.gap = chGap;
         // A restart that left the charge unmeasured, or under 98% of the time between the edges covered: no estimate.
-        ch.capacity = chGap ? -1 : meter.capacity(designMah());
+        ch.capacity = chGap ? -1 : meter.capacity(designMah(), dualCell || pairedCellScale == 2);
         ch.fullDetected = ch.endLevel >= 100;
         return ch;
     }
@@ -854,6 +1032,7 @@ final class Engine {
                 s.put("screenOn", segScreenOn);
                 s.put("start", segStartWall);
                 s.put("durMs", now - segStartElapsed);
+                s.put("sleepMs", liveSegSleepMs(now));
                 s.put("ms", segMs);
                 s.put("mas", segMas);
                 s.put("pct", segPct);
@@ -909,7 +1088,10 @@ final class Engine {
                 c.put("lastEdgeCovered", meter.lastEdgeCoveredMs);
                 o.put("charge", c);
             }
-            live.edit().putString(PREF_LIVE, o.toString()).apply();
+            live.edit()
+                    .putString(PREF_LIVE, o.toString())
+                    .putString(PREF_GAUGE_TRACKER, gaugeTracker.toJson())
+                    .apply();
         } catch (JSONException ignored) {
             // Retried on the next persist.
         }
@@ -939,6 +1121,7 @@ final class Engine {
                 seg.start = s.optLong("start", savedWall);
                 seg.end = savedWall;
                 seg.durMs = s.optLong("durMs", 0);
+                seg.sleepMs = s.optLong("sleepMs", -1);
                 seg.ms = s.optLong("ms", 0);
                 seg.mas = s.optDouble("mas", 0);
                 seg.pct = s.optDouble("pct", 0);

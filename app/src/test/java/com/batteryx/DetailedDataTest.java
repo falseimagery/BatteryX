@@ -107,13 +107,23 @@ public class DetailedDataTest {
     }
 
     @Test
-    public void markHealthOutliersBelowFourClearsFlags() {
-        List<DetailedData.HealthPoint> pts = makeHealthPoints(new double[]{4500, 4500, 2000});
-        pts.get(2).outlier = true;
-        DetailedData.markHealthOutliers(pts);
-        for (DetailedData.HealthPoint p : pts) {
+    public void markHealthOutliersBelowThreeClearsAndThreePointGuardMatchesCalc() {
+        List<DetailedData.HealthPoint> two = makeHealthPoints(new double[]{4500, 2000});
+        two.get(1).outlier = true;
+        DetailedData.markHealthOutliers(two);
+        for (DetailedData.HealthPoint p : two) {
             assertFalse(p.outlier);
         }
+
+        // 3-point early outlier guard matches Calc.health(): tight pair + lone >12% glitch flags the glitch
+        double[] threeWithGlitch = {4500, 4520, 2000};
+        List<DetailedData.HealthPoint> pts = makeHealthPoints(threeWithGlitch);
+        DetailedData.markHealthOutliers(pts);
+        assertFalse(pts.get(0).outlier);
+        assertFalse(pts.get(1).outlier);
+        assertTrue(pts.get(2).outlier);
+        Calc.Health h = Calc.health(threeWithGlitch, new double[]{60, 60, 60}, 4500, 2.0, -1, 0, Double.NaN, Double.NaN);
+        assertEquals(1, h.outliers);
     }
 
     @Test
