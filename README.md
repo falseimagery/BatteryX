@@ -1,0 +1,193 @@
+# BatteryX
+
+**BatteryX** is a lightweight, local-first Android battery analytics app built around direct hardware measurements and transparent statistics. It tracks screen-on time, standby drain, real battery health, live charging phases and curves, cycle wear, and battery temperature in a pure AMOLED-black interface—with zero ads, zero telemetry, zero third-party runtime libraries, and an APK under 210 KB.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/1.png" width="22%" alt="Overview tab" />
+  <img src="docs/screenshots/2.png" width="22%" alt="Health tab" />
+  <img src="docs/screenshots/3.png" width="22%" alt="Charges tab" />
+  <img src="docs/screenshots/4.png" width="22%" alt="Thermal tab" />
+</p>
+
+<p align="center">
+  <em>Overview &amp; SoT · Battery Health · Charge Curve · Thermal Timeline</em>
+</p>
+
+---
+
+## Highlights
+
+- **100% offline & ultra-lightweight:** Written in plain Android Java with zero external runtime dependencies and **zero internet or package-install permissions**. Everything stays strictly local on your device.
+- **4-tab OLED dashboard with Tap-to-Explain guide:** Compact, single-screen-fitted **Overview**, **Health**, **Charges**, and **Thermal** tabs with interactive, touch-scrubbable charts, collapsible diagnostic cards, clear first-launch learning hints, and plain-English tap-to-explain dialogs on technical rows.
+- **Opt-in live status notification & alarms:** Silent by default with zero notification clutter; optionally enable a compact live status bar notification, a ringing **Charge Limit Alarm** (with estimated wear savings), or an **Overheat Alert** right inside Settings.
+- **Honest confidence scores:** Both screen-on time and battery health include calibrated confidence numbers that tell you how reliable each estimate actually is—and wait until enough real data exists rather than guessing.
+- **Zero standby penalty:** Uses a CPU wake lock only while actively measuring a charge session; unplugged standby lets the phone enter deep sleep normally.
+- **Complete local data export:** Export every recorded event, charge curve, discharge segment, and temperature reading as a clean ZIP archive of CSV files and `summary.json`.
+- **Clean & configurable:** `°C` / `°F` switching, customizable measurement windows, and full Charge History browsing with manual exclude/delete controls.
+
+---
+
+## Dashboard Tabs
+
+Everything lives inside a compact, pure-AMOLED 4-tab dashboard with interactive touch-scrubbable charts (drag across any graph to inspect exact timestamps and values) and collapsible diagnostic cards:
+
+1. **Overview**
+   - Switchable **24H Battery Level & Screen-On Timeline** and **14D Daily Screen-On Time** bar chart.
+   - KPI strip: `Full SoT`, `On Rate`, `Standby`, and color-coded `Confidence`.
+   - Collapsible cards: *Drain Breakdown* (open by default, including awake/deep-sleep split and deep sleep share), *Screen Time* (measured screen-on time since last charge compared against BatteryX's estimation with live accuracy score), *SoT Backtest & Confidence*, and *Live Cell & Sensor Telemetry*.
+2. **Health**
+   - **Health Capacity Trend** chart across `30D`, `90D`, or `ALL` valid charges, plotting individual sessions, rejected outliers, and a color-coded trend line.
+   - KPI strip: color-coded `Health` (`≥ 85%` green, `80–85%` amber, `≤ 80%` red, plus a replacement warning when health hits `80%` or lower), `Est. Cap`, `Confidence` (`Verified`, `Estimated`, `Calibrating`, or `Approx.`), and `To 80%`.
+   - Collapsible cards: *Health Estimation & Quality*, *Capacity Sources*, and *Cycle Count & Ageing Model*.
+3. **Charges**
+   - Interactive **Charge Curve** showing battery percentage, charging power (`W`), and battery temperature over time for the active or any selected past charge.
+   - Live **Charging Status Breakdown** showing active phase (`FAST CC`, `CV TAPER`, `THERMAL`, `BYPASS`, or `FULL`) and session temperature rise (`Δ°C`).
+   - KPI strip: `Gain`, `Peak W`, `To 100%` (time it took to reach 100%, excluding idle time left plugged in afterward), and `Avg 0→100` (30-day average estimated full-charge time).
+   - Collapsible cards: *Live Charging Status / Selected Charge Session*, *Recent Charge Log* with a full **Charge History Browser** (filter by All / Health / Excluded, tap to plot any historical charge, manually exclude/include sessions from Health, or delete sessions), and *30-Day Charging Summary*.
+4. **Thermal**
+   - Switchable **24H**, **7D**, and **30D** temperature timelines with thermal zone coloring.
+   - KPI strip: `Min`, `Avg`, `Max`, and `Now`.
+   - Collapsible cards: *Thermal Zone Distribution (7d)* (`Cool`, `Nominal`, `Warm`, `Hot`), *Temperature by State* (charging, screen-on, screen-off), and *Thermal Stress & Cadence*.
+
+---
+
+## How Measurements Work
+
+### Screen-On Time & Empirical Confidence
+
+- **Pure continuous screen-on time:** Calculates how long the screen would stay on continuously at your measured screen-on drain rate (excluding standby drain) over your chosen data window (default 7 days).
+- **Two calculation methods:**
+  - *Measured current (default):* Integrates live battery current (`mA`) over screen-on segments using the trapezoid rule and converts `mA` to `%/h` using your battery's measured `mAh per 1%`.
+  - *Battery `%` drop:* Divides actual displayed percentage drop by wall-clock screen-on time (also used automatically on devices without a working current sensor).
+- **Screen time since last charge vs. estimation:** Locks BatteryX's Full SoT estimate at unplug time (preventing rolling-window hindsight bias) and compares your real screen-on time since the last charge against the estimated duration for the active screen-on `%` actually used, excluding screen-off standby drain so overnight sleep never skews screen-on accuracy. Keeps the last completed cycle visible while charging until the next unplug.
+- **Empirical confidence (replay backtest):** Instead of a theoretical guess, BatteryX replays its own prediction rule across your past history (60–400 days) and measures how often past estimates landed within `±20%` of the real screen-on duration that followed. Cautious early confidence unlocks within 1–3 days once 3 non-overlapping outcomes exist (using a conservative Beta prior so short records never overstate accuracy), and transitions smoothly to Laplace smoothing once 4 fully window-independent checks mature.
+
+### Standby Drain & Deep Sleep
+
+- BatteryX does **not** hold a wake lock when unplugged and screen-off, so the phone sleeps naturally.
+- Standby drain uses the hardware fuel gauge's charge counter when verified as a real sensor measurement; otherwise it falls back to whole-percentage drop once enough standby time or drop accumulates.
+- **Deep sleep share & drain split:** Measures exact kernel CPU sleep (`elapsedRealtime − uptimeMillis`) so even brief sub-minute sleep naps are counted cleanly without letting wake-up spikes contaminate standby drain or discharge cross-checks, and splits screen-off awake `mA` from residual deep-sleep `mA` (capped at the awake drain rate).
+
+### Battery Health & Multi-Source Calibration
+
+- **Full-span 1 Hz Kalman integration:** While actively charging, BatteryX samples current every 1 second and smooths readings with per-screen-state 1D Kalman filters across the full charge span from plug-in to peak level—capturing constant-current and constant-voltage taper up to `BATTERY_STATUS_FULL` while subtracting only post-full trickle (`topOffMah`) so leaving your phone plugged in overnight never inflates capacity.
+- **Hardware counter gap-fill & reconciliation:** Short background gaps (10 seconds to 1 hour) are bridged cleanly using hardware `CHARGE_COUNTER` deltas when verified as a real coulomb counter. At unplug, sessions affected by stalled screen-off current, gaps, or out-of-band readings are automatically rescued or blended against `CHARGE_COUNTER` (or extrapolated from screen-on charge rate), while synthetic level-derived counters are detected and excluded.
+- **Weighted-median aggregation & clean-session preference:** Up to 25 recent qualifying sessions in your health window (default 30 days, `≥ 50%` gain with a `≥ 20%` early partial fallback) are bounded to `[50%, 110%]` of design capacity and screened with a `±30%` median outlier filter. Once 3 or more clean full sessions (`end ≥ 90%`, `≥ 30%` gain, low bypass/hold time) exist, only clean sessions enter the **`%`-weighted median** of the latest 5 charges.
+- **OS SOH & multi-level fuel-gauge priority:** Automatically honors Android 14+'s native State of Health (`1–99%`, ignoring `100%` stubs) when supported while keeping your measured charge-session capacity visible alongside it, and uses a mature multi-level real `CHARGE_COUNTER` tracker (8+ distinct levels with half-percent quantization alignment) as an early fallback or cycle-age consistency check.
+- **Automatic dual-cell (2S/2P) scaling:** Automatically detects dual-cell packs from pack voltage (`≥ 6 V`), paired `CHARGE_COUNTER / CURRENT_NOW` ratios, or consistent half-scale session clusters and reconciles pack current with 1S-equivalent design capacity without ever mis-scaling worn single-cell batteries.
+- **Learned charging ETA:** Learns your device's actual 5%-SoC median charging curve per plug type and rescales dynamically to live charging current when you switch chargers.
+
+### Cycle Count & Time to 80% Health
+
+- Reads Android 14+'s hardware cycle count when genuinely supported (filtering out stuck-at-zero HAL stubs) alongside BatteryX's own tracked full-charge cycles, normalized voltage- and temperature-weighted wear cycles (`0% → 100%` at room temperature = `1.00` cycle, `0% → 80% ≈ 0.19` cycles for modern Li-ion and Silicon-Carbon packs), and charge wear efficiency.
+- Estimates remaining time until 80% health using your rated cycle pace plus calendar ageing (`2.5%/yr`), and automatically switches to a temperature-adjusted robust least-squares wear trend once at least 30 days of statistically significant measured decline exist.
+
+### Self-Calibrating Sensors & Hardware Quirk Recovery
+
+Android devices vary widely in how they report battery telemetry. BatteryX automatically calibrates current unit (`µA` vs. `mA`) and polarity, rejects broken sentinel/spike readings (`> 25 A`), safely falls back to `CURRENT_AVERAGE` when `CURRENT_NOW` is missing or stuck at zero, prioritizes vendor-overlaid `PowerProfile` capacity over AOSP `1,000 mAh` stubs, auto-detects `CHARGE_COUNTER` (`µAh` vs. `mAh`), whole-`°C` temperature kernels, and Float/Double/microvolt/stub voltage extras, recovers automatically via sticky broadcast polling if an OEM ROM stalls battery broadcasts, and lets you manually recalibrate from Settings at any time.
+
+---
+
+## Full Data Export
+
+Open **Settings → Export all logs** to save a timestamped ZIP archive (`BatteryX-export-YYYYMMDD-HHmm.zip`) containing:
+
+| File | Contents |
+|---|---|
+| `README.md` | Schema v2 documentation, unit conventions, and measurement notes |
+| `summary.json` | Device info, database coverage, diagnostic flags, settings, sensor calibration, 14-day SoT series, 30-day charging/thermal summaries, learned ETA profiles, and all current computed metrics |
+| `daily_summary.csv` | Per-day local rollup of screen-on/off duration, energy, deep sleep share, charges, wear cycles, and min/avg/max temperature |
+| `events.csv` | Chronological log of battery, screen, and charging state changes |
+| `segments.csv` | Every unplugged screen-on and screen-off segment with duration, awake/sleep breakdown, coverage, and energy |
+| `charges.csv` | Every charge session with start/end levels, `to 100%` time, scaled capacity, health %, wear cycles, outlier/health flags, and temperature |
+| `charge_samples.csv` | High-resolution charge curves (every 30 s and on every 1% step) |
+| `discharges.csv` | Full unplug-to-plug-in discharge cycles |
+| `temperatures.csv` | Battery temperature samples (every minute and on `≥ 1 °C` jumps) |
+
+---
+
+## Settings
+
+- **General:** Temperature unit (`°C` / `°F`).
+- **Notifications & alerts (all opt-in, off by default):** Live status bar notification, Charge limit ringing alarm (`75%–95%` with estimated wear savings), and Overheat alert (`38°C–45°C`).
+- **Screen-on time:** Calculation method (`Measured current` or `Battery % drop`), Data window.
+- **Battery:** Health window, Minimum charge gain, Rated cycles to 80%, Custom design capacity (with auto-detection).
+- **Device:** Current sensor status & recalibration, and Battery optimization shortcut (plus an automatic startup reminder whenever optimization is still restricted).
+- **Data:** Export all logs (ZIP), Erase all data.
+
+---
+
+## Privacy & Permissions
+
+All battery measurements, statistics, and history stay **100% local on your device** in a private SQLite database (`android:allowBackup="false"`). BatteryX has zero ads, zero analytics, and **no `INTERNET` permission**—it operates completely offline.
+
+Permissions declared in [AndroidManifest.xml](app/src/main/AndroidManifest.xml):
+
+| Permission | Purpose |
+|---|---|
+| `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` | Keeps background battery measurement running reliably |
+| `RECEIVE_BOOT_COMPLETED` | Automatically resumes measurement after a device reboot or app update |
+| `WAKE_LOCK` | Held only while actively measuring a charging session; never held during unplugged standby |
+| `POST_NOTIFICATIONS` / `VIBRATE` | Strictly opt-in: requested only if you enable Live status notification, Charge limit alarm, or Overheat alert in Settings |
+
+---
+
+## Installation
+
+1. Download the latest **`BatteryX.apk`** from the [Releases](../../releases) page.
+2. Open the APK on your Android device (Android 8.0 / API 26 or newer) and allow installation from your browser or file manager.
+3. Open **Settings → Battery optimisation** inside BatteryX and set it to **Unrestricted** so Android does not stop background measurement.
+
+Official release APKs are signed with certificate SHA-256:
+```
+A2:B5:F5:14:6B:3C:F2:24:71:8D:55:A6:60:92:16:B6:EB:1C:26:A3:2E:A0:3E:37:35:75:4C:1C:82:BE:61:43
+```
+
+---
+
+## Building from Source
+
+BatteryX is written in plain Java 8 with zero Gradle or third-party runtime dependencies. Compile directly with JDK 8+ and Android SDK command-line tools (`platforms/android-35`, `build-tools/36.0.0`):
+
+1. Compile and link resources with `aapt2` (`--min-sdk-version 26 --target-sdk-version 35`).
+2. Compile `app/src/main/java` and generated `R.java` with `javac -source 8 -target 8` against `android.jar`.
+3. Convert compiled classes to `classes.dex` with `d8 --release --min-api 26`, package into the APK, align with `zipalign`, and sign with `apksigner`.
+4. *(Optional)* Run the desktop unit tests in `app/src/test/java` with JUnit 4 (`junit-4.13.2.jar` + `hamcrest-core-1.3.jar`).
+
+### Project Layout
+
+```text
+app/src/main/
+  AndroidManifest.xml
+  java/com/batteryx/
+    MainActivity.java       Main activity hosting the 4-tab dashboard
+    DetailedView.java       4-tab OLED dashboard UI and collapsible cards
+    GraphView.java          Custom Canvas charts with touch scrubbing
+    DetailedData.java       Cached time-series and analytics aggregation
+    SettingsActivity.java   Settings screen, export trigger, and sensor calibration
+    MonitorService.java     Foreground measurement service
+    Engine.java             Live sampling, segment tracking, and session coordination
+    Stats.java              Snapshot computation for UI and export
+    Calc.java               Core math (SoT, health, confidence, wear trends, ETA)
+    ChargeMeter.java        Full-span 1 Hz Kalman charge integrator with CC gap-fill & reconciliation
+    CurrentReader.java      Self-calibrating current sensor reader with spike/average guards
+    SensorNormalizer.java   Hardware quirk normalisers (design, gauge, voltage, temp, dual-cell)
+    GaugeTracker.java       Multi-level CHARGE_COUNTER full-capacity tracker
+    PowerAccumulator.java   Trapezoidal current/power integrator
+    SotBacktest.java        Empirical replay backtest for SoT confidence
+    TDist.java              Student's t distribution utilities
+    Db.java                 SQLite schema and queries
+    Exporter.java           Full ZIP log exporter
+    ...
+  res/                      Vector icons, AMOLED theme, and string resources
+app/src/test/java/com/batteryx/
+  *Test.java                Unit tests and multi-session Monte Carlo accuracy simulations
+```
+
+---
+
+## License
+
+BatteryX is released under the [MIT License](LICENSE).

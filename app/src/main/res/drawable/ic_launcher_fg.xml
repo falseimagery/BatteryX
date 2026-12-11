@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Terminal -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M48,25h12a2,2 0 0 1 2,2v3h-16v-3a2,2 0 0 1 2,-2z" />
+    <!-- Body outline -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4"
+        android:pathData="M44,31h20a6,6 0 0 1 6,6v39a6,6 0 0 1 -6,6h-20a6,6 0 0 1 -6,-6v-39a6,6 0 0 1 6,-6z" />
+    <!-- Charge level -->
+    <path android:pathData="M45,52h18a2.5,2.5 0 0 1 2.5,2.5v19a2.5,2.5 0 0 1 -2.5,2.5h-18a2.5,2.5 0 0 1 -2.5,-2.5v-19a2.5,2.5 0 0 1 2.5,-2.5z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="76"
+                android:endX="54"
+                android:endY="52"
+                android:startColor="#FF10B26A"
+                android:endColor="#FF4BF2A9" />
+        </aapt:attr>
+    </path>
+    <!-- Bolt -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:strokeColor="#FF0A1411"
+        android:strokeWidth="1.6"
+        android:strokeLineJoin="round"
+        android:pathData="M57,36L45.5,57.5H53L50,74L63,51.5H55.5L58.5,36Z" />
+</vector>
