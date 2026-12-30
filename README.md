@@ -2,6 +2,8 @@
 
 **BatteryX** is a lightweight, local-first Android battery analytics app built around direct hardware measurements and transparent statistics. It tracks screen-on time, standby drain, real battery health, live charging phases and curves, cycle wear, and battery temperature in a pure AMOLED-black interface—with zero ads, zero telemetry, zero third-party runtime libraries, and an APK of about 200 KB.
 
+[Now available on Google Play Store](https://play.google.com/store/apps/details?id=com.batteryx)
+
 ## Screenshots
 
 <p align="center">
