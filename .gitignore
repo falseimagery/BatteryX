@@ -1,0 +1,10 @@
+# Local signing secrets & build helper: never commit
+signing/
+build.ps1
+
+# Build toolchain and outputs
+tools/
+screenshots/
+*.apk
+*.apk.idsig
+*.zip
